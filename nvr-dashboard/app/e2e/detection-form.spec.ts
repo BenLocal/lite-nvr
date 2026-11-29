@@ -27,7 +27,6 @@ test('detection capabilities failure is retryable and not reported as missing mo
 
   await page.goto('/nvr/device')
   await page.getByRole('button', { name: '添加设备' }).click()
-  await page.getByRole('tab', { name: '检测' }).click()
 
   await expect(page.getByText(/检测能力加载失败/)).toBeVisible()
   await expect(page.getByText(/缺少 models\.json/)).toHaveCount(0)
@@ -64,8 +63,7 @@ test('adding an RTSP device submits validated detection config', async ({ page }
   await page.getByRole('button', { name: '添加设备' }).click()
   await page.locator('input[name="name"]').fill('门口摄像头')
   await page.locator('input[name="input_value"]').fill('rtsp://camera/live')
-  await page.getByRole('tab', { name: '检测' }).click()
-  await page.getByRole('switch').check()
+  await page.getByLabel('启用检测').check()
   await page.getByRole('button', { name: '确认添加' }).click()
 
   await expect.poll(() => submitted).toBeTruthy()
