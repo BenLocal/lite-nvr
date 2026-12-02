@@ -22,6 +22,8 @@ struct ActiveSession {
     source_id: String,
 }
 
+const DEFAULT_TCP_ACTIVE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct GbBridge {
     server: GbServer,
     media_ip: String,
@@ -32,6 +34,7 @@ pub struct GbBridge {
     shutting_down: std::sync::atomic::AtomicBool,
     media_cache: MediaCache,
     control: ZlmControl,
+    tcp_active_connect_timeout: std::time::Duration,
 }
 
 /// One row of `GET /gb/streams`: a gb stream mapping plus its live status and
@@ -62,7 +65,14 @@ impl GbBridge {
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             media_cache: MediaCache,
             control,
+            tcp_active_connect_timeout: DEFAULT_TCP_ACTIVE_CONNECT_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_tcp_active_connect_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.tcp_active_connect_timeout = timeout;
+        self
     }
 
     pub fn server(&self) -> &GbServer {
@@ -192,17 +202,36 @@ impl GbBridge {
         // out to it. UDP / TCP-passive: the device pushes to `media_addr`, nothing
         // more to do.
         if transport == Transport::TcpActive {
-            let remote = session.spec.negotiated_remote.ok_or_else(|| {
-                anyhow::anyhow!("gb28181: tcp-active pull for {stream_id} got no negotiated remote")
-            })?;
-            // Bound the active connect: if ZLM's connect callback never fires,
-            // don't pin the RtpServer + this task forever. On timeout the error
-            // propagates and `handle` drops -> CloseRtp releases the port.
-            tokio::time::timeout(std::time::Duration::from_secs(5), handle.connect(remote))
-                .await
-                .map_err(|_| {
-                    anyhow::anyhow!("gb28181: tcp-active connect timed out for {stream_id}")
-                })??;
+            let connect_err = match session.spec.negotiated_remote {
+                None => Some(anyhow::anyhow!(
+                    "gb28181: tcp-active pull for {stream_id} got no negotiated remote"
+                )),
+                Some(remote) => {
+                    // Bound the active connect: if ZLM's connect callback never fires,
+                    // don't pin the RtpServer + this task forever. On failure or timeout,
+                    // stop the SIP session (BYE) before returning; `handle` drops to release the port.
+                    match tokio::time::timeout(
+                        self.tcp_active_connect_timeout,
+                        handle.connect(remote),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => None,
+                        Ok(Err(err)) => Some(err),
+                        Err(_) => Some(anyhow::anyhow!(
+                            "gb28181: tcp-active connect timed out for {stream_id}"
+                        )),
+                    }
+                }
+            };
+            if let Some(err) = connect_err {
+                if let Err(bye_err) = session.stop().await {
+                    log::warn!(
+                        "gb28181: BYE after tcp-active failure for stream {stream_id} failed: {bye_err:#}"
+                    );
+                }
+                return Err(err);
+            }
         }
         let forwarder = if isolate {
             let device = device

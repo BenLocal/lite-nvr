@@ -93,6 +93,14 @@ pub(crate) mod fake {
     use std::sync::Arc;
     use std::sync::Mutex;
 
+    #[derive(Default, Clone)]
+    enum FakeConnect {
+        #[default]
+        Ok,
+        Fail(String),
+        Hang,
+    }
+
     /// Test receiver: hands out deterministic ports and records (stream_id,
     /// transport) per open and the remote of each active connect. All state is
     /// behind `Arc` so a test can `clone()` the receiver, move one copy into the
@@ -102,11 +110,29 @@ pub(crate) mod fake {
         pub opened: Arc<Mutex<Vec<(String, Transport)>>>,
         pub connected: Arc<Mutex<Vec<SocketAddr>>>,
         next_port: Arc<Mutex<u16>>,
+        connect_mode: Arc<Mutex<FakeConnect>>,
+    }
+
+    impl FakeReceiver {
+        pub fn failing_connect(msg: impl Into<String>) -> Self {
+            Self {
+                connect_mode: Arc::new(Mutex::new(FakeConnect::Fail(msg.into()))),
+                ..Self::default()
+            }
+        }
+
+        pub fn hanging_connect() -> Self {
+            Self {
+                connect_mode: Arc::new(Mutex::new(FakeConnect::Hang)),
+                ..Self::default()
+            }
+        }
     }
 
     pub struct FakeHandle {
         port: u16,
         connected: Arc<Mutex<Vec<SocketAddr>>>,
+        connect_mode: Arc<Mutex<FakeConnect>>,
     }
 
     #[async_trait]
@@ -116,7 +142,12 @@ pub(crate) mod fake {
         }
         async fn connect(&self, remote: SocketAddr) -> anyhow::Result<()> {
             self.connected.lock().unwrap().push(remote);
-            Ok(())
+            let mode = self.connect_mode.lock().unwrap().clone();
+            match mode {
+                FakeConnect::Ok => Ok(()),
+                FakeConnect::Fail(msg) => Err(anyhow::anyhow!("{msg}")),
+                FakeConnect::Hang => std::future::pending().await,
+            }
         }
     }
 
@@ -136,6 +167,7 @@ pub(crate) mod fake {
             Ok(Box::new(FakeHandle {
                 port: *p,
                 connected: self.connected.clone(),
+                connect_mode: self.connect_mode.clone(),
             }))
         }
     }

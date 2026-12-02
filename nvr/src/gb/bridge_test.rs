@@ -22,11 +22,13 @@ async fn wait_registered(rx: &mut tokio::sync::mpsc::UnboundedReceiver<GbEvent>)
     .expect("device never registered");
 }
 
-/// Spawn a GbClient that registers to `server_addr` and auto-answers INVITEs
-/// pointing its media at a throwaway addr (we only assert signaling here).
-async fn spawn_answering_client(
+async fn spawn_answering_client_with_closed(
     server_addr: std::net::SocketAddr,
-) -> (GbClient, tokio::task::JoinHandle<()>) {
+) -> (
+    GbClient,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+    tokio::task::JoinHandle<()>,
+) {
     let mut ccfg = GbClientConfig::new(DEVICE, DOMAIN, PLATFORM, server_addr);
     ccfg.listen = "127.0.0.1:0".parse().unwrap();
     ccfg.channels = vec![CatalogItem {
@@ -36,13 +38,29 @@ async fn spawn_answering_client(
     }];
     let (client, mut events) = GbClient::bind(ccfg).await.unwrap();
     client.register().await.unwrap();
+    let (closed_tx, closed_rx) = tokio::sync::mpsc::unbounded_channel();
     let answerer = tokio::spawn(async move {
         while let Some(e) = events.recv().await {
-            if let GbEvent::InviteReceived(neg) = e {
-                neg.answer("127.0.0.1:40010".parse().unwrap()).ok();
+            match e {
+                GbEvent::InviteReceived(neg) => {
+                    neg.answer("127.0.0.1:40010".parse().unwrap()).ok();
+                }
+                GbEvent::SessionClosed { dialog_id } => {
+                    let _ = closed_tx.send(dialog_id);
+                }
+                _ => {}
             }
         }
     });
+    (client, closed_rx, answerer)
+}
+
+/// Spawn a GbClient that registers to `server_addr` and auto-answers INVITEs
+/// pointing its media at a throwaway addr (we only assert signaling here).
+async fn spawn_answering_client(
+    server_addr: std::net::SocketAddr,
+) -> (GbClient, tokio::task::JoinHandle<()>) {
+    let (client, _closed_rx, answerer) = spawn_answering_client_with_closed(server_addr).await;
     (client, answerer)
 }
 
@@ -251,4 +269,75 @@ async fn owns_stream_only_for_registered_mappings() {
     assert!(bridge.owns_stream("cam1"));
     bridge.unregister_mapping("cam1").await;
     assert!(!bridge.owns_stream("cam1"));
+}
+
+#[tokio::test]
+async fn pull_active_connect_failure_sends_bye() {
+    let scfg = GbServerConfig::new(PLATFORM, DOMAIN, "127.0.0.1:0".parse().unwrap());
+    let (server, mut server_events) = GbServer::bind(scfg).await.unwrap();
+    let server_addr = server.local_addr();
+    let fake = FakeReceiver::failing_connect("connection refused");
+    let probe = fake.clone();
+    let bridge = GbBridge::new(
+        server,
+        "127.0.0.1".into(),
+        Box::new(fake),
+        crate::zlm::cmd::ZlmControl::spawn(),
+    );
+
+    let (client, mut closed_rx, answerer) = spawn_answering_client_with_closed(server_addr).await;
+    wait_registered(&mut server_events).await;
+
+    bridge.register_mapping("cam-fail", DEVICE, CHANNEL, Transport::TcpActive);
+    assert!(bridge.handle_media_not_found("cam-fail").await);
+    assert!(!bridge.is_active("cam-fail"));
+    assert_eq!(
+        probe.connected.lock().unwrap().as_slice(),
+        &["127.0.0.1:40010".parse().unwrap()]
+    );
+
+    let closed_dialog = tokio::time::timeout(Duration::from_secs(2), closed_rx.recv())
+        .await
+        .expect("peer never received BYE after tcp-active connect failure")
+        .expect("closed channel dropped");
+    assert!(!closed_dialog.is_empty());
+
+    client.shutdown();
+    answerer.abort();
+}
+
+#[tokio::test]
+async fn pull_active_connect_timeout_sends_bye() {
+    let scfg = GbServerConfig::new(PLATFORM, DOMAIN, "127.0.0.1:0".parse().unwrap());
+    let (server, mut server_events) = GbServer::bind(scfg).await.unwrap();
+    let server_addr = server.local_addr();
+    let fake = FakeReceiver::hanging_connect();
+    let probe = fake.clone();
+    let bridge = GbBridge::new(
+        server,
+        "127.0.0.1".into(),
+        Box::new(fake),
+        crate::zlm::cmd::ZlmControl::spawn(),
+    )
+    .with_tcp_active_connect_timeout(Duration::from_millis(50));
+
+    let (client, mut closed_rx, answerer) = spawn_answering_client_with_closed(server_addr).await;
+    wait_registered(&mut server_events).await;
+
+    bridge.register_mapping("cam-timeout", DEVICE, CHANNEL, Transport::TcpActive);
+    assert!(bridge.handle_media_not_found("cam-timeout").await);
+    assert!(!bridge.is_active("cam-timeout"));
+    assert_eq!(
+        probe.connected.lock().unwrap().as_slice(),
+        &["127.0.0.1:40010".parse().unwrap()]
+    );
+
+    let closed_dialog = tokio::time::timeout(Duration::from_secs(2), closed_rx.recv())
+        .await
+        .expect("peer never received BYE after tcp-active connect timeout")
+        .expect("closed channel dropped");
+    assert!(!closed_dialog.is_empty());
+
+    client.shutdown();
+    answerer.abort();
 }
