@@ -82,6 +82,12 @@ impl DemandGate {
         }
         !self.skipped
     }
+
+    /// Record a discontinuity (e.g. broadcast packet loss): drop inter frames
+    /// until the next keyframe resyncs the decoder.
+    pub(crate) fn on_packet_loss(&mut self) {
+        self.skipped = true;
+    }
 }
 
 /// Whether every packet of this video codec is a whole picture, so decoding
@@ -115,6 +121,7 @@ enum DecodeCmd {
     Packet {
         packet: RawPacket,
         drain: bool,
+        flush_before: bool,
     },
     Eof,
 }
@@ -676,6 +683,7 @@ impl DecoderTask {
                 std::sync::mpsc::sync_channel::<DecodeCmd>(PACKET_QUEUE_BOUND);
             let current_stream_index = decoder.stream_index();
             let mut gate = DemandGate::default();
+            let mut flush_before_next = false;
 
             let handle_cancel = cancel_clone.clone();
             let handle = tokio::task::spawn_blocking(move || {
@@ -706,6 +714,7 @@ impl DecoderTask {
                                 if gate_video && !gate.admit(packet.is_key(), !key_frames_only) {
                                     continue;
                                 }
+                                let flush_before = std::mem::take(&mut flush_before_next);
                                 // Async backpressure (never block this worker): if
                                 // the decode loop is paused applying its own
                                 // backpressure, yield so sibling tasks (e.g. the
@@ -716,6 +725,7 @@ impl DecoderTask {
                                     DecodeCmd::Packet {
                                         packet,
                                         drain: key_frames_only,
+                                        flush_before,
                                     },
                                 )
                                 .await
@@ -738,6 +748,10 @@ impl DecoderTask {
                                     current_stream_index,
                                     n
                                 );
+                                if gate_video {
+                                    gate.on_packet_loss();
+                                }
+                                flush_before_next = true;
                             }
                             // Input gone (removed / bus dropped): dropping
                             // `packet_tx` below ends the decode loop.
@@ -795,7 +809,14 @@ impl DecoderTask {
             match packet_rx.recv_timeout(LOOP_IDLE_WAIT) {
                 Ok(packet) => {
                     match packet {
-                        DecodeCmd::Packet { packet, drain } => {
+                        DecodeCmd::Packet {
+                            packet,
+                            drain,
+                            flush_before,
+                        } => {
+                            if flush_before {
+                                decoder.flush();
+                            }
                             let sent = decoder.send_packet(packet);
                             probe.update(&decoder.stream, &decoder.codec_name, decoder.is_hw);
                             if let Err(e) = sent {

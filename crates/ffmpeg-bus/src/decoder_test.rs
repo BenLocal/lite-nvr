@@ -384,3 +384,205 @@ async fn test_image_keyframe_is_output_without_next_packet() -> anyhow::Result<(
     drop(tx);
     Ok(())
 }
+
+#[test]
+fn test_demand_gate_waits_for_keyframe_after_packet_loss() {
+    let mut gate = crate::decoder::DemandGate::default();
+    assert!(gate.admit(false, true));
+    gate.on_packet_loss();
+    assert!(
+        !gate.admit(false, true),
+        "inter frames after packet loss must be dropped until a keyframe"
+    );
+    assert!(
+        !gate.admit(false, true),
+        "subsequent inter frames stay gated until a keyframe arrives"
+    );
+    assert!(gate.admit(true, true), "keyframe resyncs full decode");
+    assert!(
+        gate.admit(false, true),
+        "inter frames pass normally after keyframe resync"
+    );
+}
+
+fn copy_y_plane(video: &ffmpeg_next::frame::Video) -> Vec<u8> {
+    let w = video.width() as usize;
+    let h = video.height() as usize;
+    let stride = video.stride(0);
+    let data = video.data(0);
+    let mut out = Vec::with_capacity(w * h);
+    for row in 0..h {
+        out.extend_from_slice(&data[row * stride..row * stride + w]);
+    }
+    out
+}
+
+fn synthesize_two_gop_h264(
+    gop_frames: usize,
+) -> anyhow::Result<(AvStream, Vec<crate::packet::RawPacket>)> {
+    crate::init()?;
+    let codec = ffmpeg_next::encoder::find_by_name("libx264")
+        .ok_or_else(|| anyhow::anyhow!("libx264 encoder not found"))?;
+    let ctx = ffmpeg_next::codec::Context::new_with_codec(codec);
+    let mut enc = ctx.encoder().video()?;
+    enc.set_width(64);
+    enc.set_height(48);
+    enc.set_format(ffmpeg_next::format::Pixel::YUV420P);
+    enc.set_time_base(ffmpeg_next::Rational(1, 30));
+    enc.set_frame_rate(Some(ffmpeg_next::Rational(30, 1)));
+    enc.set_gop(u32::try_from(gop_frames)?);
+    let mut opts = ffmpeg_next::Dictionary::new();
+    opts.set("preset", "ultrafast");
+    opts.set("tune", "zerolatency");
+    opts.set("bframes", "0");
+    opts.set("scenecut", "0");
+    let mut opened = enc.open_with(opts)?;
+    let stream = AvStream::new(
+        0,
+        ffmpeg_next::codec::Parameters::from(&opened),
+        ffmpeg_next::Rational(1, 30),
+        ffmpeg_next::Rational(30, 1),
+    );
+
+    let mut packets = Vec::new();
+    let drain = |enc: &mut ffmpeg_next::codec::encoder::Video,
+                 packets: &mut Vec<crate::packet::RawPacket>|
+     -> anyhow::Result<()> {
+        let mut pkt = ffmpeg_next::Packet::empty();
+        loop {
+            match enc.receive_packet(&mut pkt) {
+                Ok(()) => {
+                    packets.push(crate::packet::RawPacket::from((
+                        pkt.clone(),
+                        ffmpeg_next::Rational(1, 30),
+                    )));
+                }
+                Err(ffmpeg_next::Error::Other { errno })
+                    if errno == ffmpeg_next::util::error::EAGAIN =>
+                {
+                    break;
+                }
+                Err(ffmpeg_next::Error::Eof) => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    };
+
+    for i in 0..(gop_frames * 2) {
+        let mut frame = ffmpeg_next::frame::Video::new(ffmpeg_next::format::Pixel::YUV420P, 64, 48);
+        let y_val = 20u8.wrapping_add((i * 2) as u8);
+        let y_stride = frame.stride(0);
+        for row in 0..48 {
+            let start = row * y_stride;
+            let fill = if row == i % 48 { 220 } else { y_val };
+            frame.data_mut(0)[start..start + 64].fill(fill);
+        }
+        let u_stride = frame.stride(1);
+        for row in 0..24 {
+            let start = row * u_stride;
+            frame.data_mut(1)[start..start + 32].fill(128);
+        }
+        let v_stride = frame.stride(2);
+        for row in 0..24 {
+            let start = row * v_stride;
+            frame.data_mut(2)[start..start + 32].fill(128);
+        }
+        frame.set_pts(Some(i as i64));
+        opened.send_frame(&frame)?;
+        drain(&mut opened, &mut packets)?;
+    }
+    opened.send_eof()?;
+    drain(&mut opened, &mut packets)?;
+    Ok((stream, packets))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_lagged_decoder_resyncs_on_keyframe_without_corrupt_frames() -> anyhow::Result<()> {
+    let gop = 50usize;
+    let (stream, packets) = synthesize_two_gop_h264(gop)?;
+    assert_eq!(packets.len(), gop * 2);
+    assert!(packets[0].is_key());
+    assert!(packets[gop].is_key());
+    assert!(!packets[gop - 1].is_key());
+
+    // Build ground-truth Y planes using the same Decoder configuration.
+    let mut ref_decoder = Decoder::new(&stream)?;
+    let mut expected_y = std::collections::HashMap::new();
+    for pkt in &packets {
+        ref_decoder.send_packet(pkt.clone())?;
+        while let Some(crate::frame::RawFrame::Video(v)) = ref_decoder.receive_frame()? {
+            let pts = v.pts().ok_or_else(|| anyhow::anyhow!("missing pts"))?;
+            expected_y.insert(pts, copy_y_plane(v.as_video()));
+        }
+    }
+    ref_decoder.send_eof()?;
+    while let Some(crate::frame::RawFrame::Video(v)) = ref_decoder.receive_frame()? {
+        let pts = v.pts().ok_or_else(|| anyhow::anyhow!("missing pts"))?;
+        expected_y.insert(pts, copy_y_plane(v.as_video()));
+    }
+    assert_eq!(expected_y.len(), gop * 2);
+
+    let (tx, rx) = tokio::sync::broadcast::channel(4);
+    let task = DecoderTask::new();
+    let mut frames_rx = task.subscribe(true);
+    task.start(Decoder::new(&stream)?, rx).await;
+
+    // Fill the lossless subscriber (16) + decoder queue (16) + broadcast ring (4)
+    // while keeping the decoder inside GOP 0, then burst remaining GOP 0 packets
+    // so the broadcast channel lags mid-GOP.
+    for pkt in &packets[..42] {
+        tx.send(RawPacketCmd::Data(pkt.clone()))
+            .map_err(|_| anyhow::anyhow!("decoder relay gone"))?;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while tx.len() < 4 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await?;
+    for pkt in &packets[42..gop] {
+        tx.send(RawPacketCmd::Data(pkt.clone()))
+            .map_err(|_| anyhow::anyhow!("decoder relay gone"))?;
+    }
+
+    let collector = tokio::spawn(async move {
+        let mut out = Vec::new();
+        loop {
+            match frames_rx.recv().await? {
+                RawFrameCmd::Data(crate::frame::RawFrame::Video(v)) => {
+                    let pts = v.pts().ok_or_else(|| anyhow::anyhow!("missing pts"))?;
+                    out.push((pts, copy_y_plane(v.as_video())));
+                }
+                RawFrameCmd::Data(_) => {}
+                RawFrameCmd::EOF => return anyhow::Ok(out),
+            }
+        }
+    });
+
+    for pkt in &packets[gop..] {
+        tx.send(RawPacketCmd::Data(pkt.clone()))
+            .map_err(|_| anyhow::anyhow!("decoder relay gone"))?;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    tx.send(RawPacketCmd::EOF)
+        .map_err(|_| anyhow::anyhow!("decoder relay gone"))?;
+
+    let got = tokio::time::timeout(Duration::from_secs(10), collector).await???;
+    assert!(
+        got.len() < gop * 2,
+        "expected lagged GOP 0 packets to be dropped, got all {} frames",
+        got.len()
+    );
+    let gop1_start_pts = packets[gop].pts().unwrap();
+    let gop1_count = got.iter().filter(|(pts, _)| *pts >= gop1_start_pts).count();
+    assert_eq!(gop1_count, gop, "all GOP 1 frames must decode cleanly");
+    for (pts, y) in &got {
+        let expected = expected_y
+            .get(pts)
+            .ok_or_else(|| anyhow::anyhow!("unexpected pts {pts}"))?;
+        assert_eq!(y, expected, "corrupt decoded frame at pts={pts}");
+    }
+    Ok(())
+}
