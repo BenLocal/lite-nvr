@@ -19,6 +19,7 @@ pub async fn run(
     mut audio: RawFrameReceiver,
     io: SocketIo,
     cancel: CancellationToken,
+    _guard: super::hub::TapGuard,
 ) {
     let mut engine = match AsrEngine::new(models) {
         Ok(e) => e,
