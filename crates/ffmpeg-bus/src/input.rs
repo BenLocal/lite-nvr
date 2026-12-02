@@ -14,6 +14,7 @@ use crate::{
 
 pub struct AvInputTask {
     cancel: CancellationToken,
+    chan_cap: usize,
     raw_chan: RawPacketSender,
     /// Set once a lossless (File/Net) output exists: the reader then waits for
     /// its slowest subscriber instead of overwriting unread packets.
@@ -30,14 +31,26 @@ impl Default for AvInputTask {
 }
 
 impl AvInputTask {
-    /// Input packet channel. Bounded per-frame size; balance memory vs avoiding Lagged drop.
-    const PACKET_CHAN_CAP: usize = 4096;
+    /// Input packet channel for compressed streams.
+    pub(crate) const PACKET_CHAN_CAP: usize = 4096;
+    /// Input packet channel for live raw-video streams (bounded memory, lossy).
+    pub(crate) const RAW_VIDEO_LIVE_CHAN_CAP: usize = 16;
+    /// Input packet channel for file/non-live raw-video streams (pairs with
+    /// lossless backpressure).
+    pub(crate) const RAW_VIDEO_FILE_CHAN_CAP: usize = 32;
+
     pub fn new() -> Self {
+        Self::with_capacity(Self::PACKET_CHAN_CAP)
+    }
+
+    pub fn with_capacity(chan_cap: usize) -> Self {
         let cancel = CancellationToken::new();
-        let (sender, _) = tokio::sync::broadcast::channel(Self::PACKET_CHAN_CAP);
+        let chan_cap = chan_cap.max(1);
+        let (sender, _) = tokio::sync::broadcast::channel(chan_cap);
 
         Self {
             cancel,
+            chan_cap,
             raw_chan: sender,
             lossless: Arc::new(AtomicBool::new(false)),
             paced: Arc::new(AtomicBool::new(false)),
@@ -67,6 +80,7 @@ impl AvInputTask {
         *self.traffic.lock().unwrap_or_else(|e| e.into_inner()) = traffic.clone();
         let interrupter = input.interrupter();
         let cancel_clone = self.cancel.clone();
+        let chan_cap = self.chan_cap;
         let sender_clone = self.raw_chan.clone();
         let lossless = self.lossless.clone();
         let paced = self.paced.clone();
@@ -101,6 +115,7 @@ impl AvInputTask {
                             }
                             Self::send_packet(
                                 &sender_clone,
+                                chan_cap,
                                 &lossless,
                                 &cancel_inner,
                                 RawPacketCmd::Data(packet),
@@ -128,6 +143,7 @@ impl AvInputTask {
                             }
                             Self::send_packet(
                                 &sender_clone,
+                                chan_cap,
                                 &lossless,
                                 &cancel_inner,
                                 RawPacketCmd::EOF,
@@ -161,14 +177,13 @@ impl AvInputTask {
     /// so it cannot evict an unread packet from a full queue.
     fn send_packet(
         sender: &RawPacketSender,
+        chan_cap: usize,
         lossless: &AtomicBool,
         cancel: &CancellationToken,
         packet: RawPacketCmd,
     ) {
         if lossless.load(Ordering::Relaxed) {
-            while sender.len() >= Self::PACKET_CHAN_CAP
-                && sender.receiver_count() > 0
-                && !cancel.is_cancelled()
+            while sender.len() >= chan_cap && sender.receiver_count() > 0 && !cancel.is_cancelled()
             {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -206,6 +221,10 @@ impl AvInputTask {
     /// Whether the reader waits for its slowest subscriber (see `set_lossless`).
     pub(crate) fn is_lossless(&self) -> bool {
         self.lossless.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.chan_cap
     }
 
     /// Still reading (or not yet started). The reader cancels itself at EOF.

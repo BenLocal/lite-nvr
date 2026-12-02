@@ -223,3 +223,84 @@ fn capture_inputs_watch_for_stalls() {
     assert_eq!(stall_limit(Some("x11grab")), None);
     assert_eq!(stall_limit(None), None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_small_capacity_lossless_reader_never_lags() -> anyhow::Result<()> {
+    crate::init()?;
+    let input = AvInput::new("testsrc=duration=8:size=16x16:rate=25", Some("lavfi"), None)?;
+    let task = AvInputTask::with_capacity(AvInputTask::RAW_VIDEO_FILE_CHAN_CAP);
+    task.set_lossless();
+    let mut rx = task.subscribe();
+    task.start(input).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let count = tokio::time::timeout(Duration::from_secs(20), async move {
+        let mut n = 0usize;
+        loop {
+            match rx.recv().await? {
+                RawPacketCmd::Data(_) => n += 1,
+                RawPacketCmd::EOF => return anyhow::Ok(n),
+            }
+        }
+    })
+    .await??;
+    assert_eq!(count, 200);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_small_capacity_lossless_eof_does_not_evict_last_full_queue() -> anyhow::Result<()> {
+    crate::init()?;
+    let input = AvInput::new("testsrc=duration=16:size=16x16:rate=1", Some("lavfi"), None)?;
+    let task = AvInputTask::with_capacity(16);
+    task.set_lossless();
+    let mut rx = task.subscribe();
+    task.start(input).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while task.raw_chan.len() < 16 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let count = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut count = 0;
+        loop {
+            match rx.recv().await? {
+                RawPacketCmd::Data(_) => count += 1,
+                RawPacketCmd::EOF => return anyhow::Ok(count),
+            }
+        }
+    })
+    .await??;
+    assert_eq!(count, 16);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_small_capacity_live_reader_caps_queue_and_does_not_block() -> anyhow::Result<()> {
+    crate::init()?;
+    let input = AvInput::new("testsrc=duration=8:size=16x16:rate=25", Some("lavfi"), None)?;
+    let task = AvInputTask::with_capacity(AvInputTask::RAW_VIDEO_LIVE_CHAN_CAP);
+    let _stalled = task.subscribe();
+    let mut rx = task.subscribe();
+    task.start(input).await;
+
+    let count = tokio::time::timeout(Duration::from_secs(20), async move {
+        let mut n = 0usize;
+        loop {
+            match rx.recv().await {
+                Ok(RawPacketCmd::Data(_)) => n += 1,
+                Ok(RawPacketCmd::EOF) => return anyhow::Ok(n),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("reader blocked on the stalled subscriber"))??;
+    assert!(count > 0);
+    assert!(!task.is_lossless());
+    assert!(task.raw_chan.len() <= AvInputTask::RAW_VIDEO_LIVE_CHAN_CAP);
+    Ok(())
+}

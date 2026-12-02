@@ -309,6 +309,27 @@ fn infer_live(input: &InputConfig) -> bool {
     !matches!(input, InputConfig::File { .. })
 }
 
+/// Raw-video inputs (e.g. 1080p BGR24 V4L2/x11grab or lavfi frames) carry
+/// uncompressed frames (~3-6 MB each), so keep their input ring small instead
+/// of retaining up to 4096 frames.
+fn input_packet_chan_cap(streams: &[AvStream], live: bool) -> usize {
+    let has_raw_video = streams.iter().any(|s| {
+        matches!(
+            s.parameters().id(),
+            ffmpeg_next::codec::Id::RAWVIDEO | ffmpeg_next::codec::Id::WRAPPED_AVFRAME
+        )
+    });
+    if has_raw_video {
+        if live {
+            AvInputTask::RAW_VIDEO_LIVE_CHAN_CAP
+        } else {
+            AvInputTask::RAW_VIDEO_FILE_CHAN_CAP
+        }
+    } else {
+        AvInputTask::PACKET_CHAN_CAP
+    }
+}
+
 /// RTSP socket I/O timeout (microseconds) used when the caller sets none, so
 /// an unresponsive camera or server fails instead of blocking forever.
 const DEFAULT_RTSP_TIMEOUT_US: &str = "10000000";
@@ -2047,7 +2068,8 @@ impl Bus {
             state.input_streams.push(stream.clone());
         }
 
-        state.input_task = Some(AvInputTask::new());
+        let cap = input_packet_chan_cap(&state.input_streams, state.live);
+        state.input_task = Some(AvInputTask::with_capacity(cap));
         state.pending_input = Some(input);
         Ok(())
     }

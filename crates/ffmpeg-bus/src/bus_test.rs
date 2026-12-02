@@ -2069,6 +2069,87 @@ async fn test_non_live_input_file_output_is_lossless() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn test_input_packet_chan_cap_adapts_to_raw_video_and_live_mode() -> anyhow::Result<()> {
+    crate::init()?;
+    let yuv = write_raw_yuv("input_cap_policy.yuv", 64, 48, 5);
+    let raw_opts: std::collections::HashMap<String, String> = [
+        ("video_size", "64x48"),
+        ("pixel_format", "yuv420p"),
+        ("framerate", "10"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+
+    let mut file_raw_state = super::BusState::new();
+    Bus::add_input_internal(
+        &mut file_raw_state,
+        InputConfig::Device {
+            display: yuv.clone(),
+            format: "rawvideo".to_string(),
+        },
+        Some(raw_opts.clone()),
+        Some(false),
+    )
+    .await?;
+    Bus::prepare_input_task(&mut file_raw_state).await?;
+    let file_raw_task = file_raw_state
+        .input_task
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no file raw input task"))?;
+    assert_eq!(
+        file_raw_task.capacity(),
+        crate::input::AvInputTask::RAW_VIDEO_FILE_CHAN_CAP
+    );
+
+    let mut live_raw_state = super::BusState::new();
+    Bus::add_input_internal(
+        &mut live_raw_state,
+        InputConfig::Device {
+            display: yuv,
+            format: "rawvideo".to_string(),
+        },
+        Some(raw_opts),
+        Some(true),
+    )
+    .await?;
+    Bus::prepare_input_task(&mut live_raw_state).await?;
+    let live_raw_task = live_raw_state
+        .input_task
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no live raw input task"))?;
+    assert_eq!(
+        live_raw_task.capacity(),
+        crate::input::AvInputTask::RAW_VIDEO_LIVE_CHAN_CAP
+    );
+    assert!(!live_raw_task.is_lossless());
+
+    let mp4_path = test_mp4_path();
+    if mp4_path.exists() {
+        let mut compressed_state = super::BusState::new();
+        Bus::add_input_internal(
+            &mut compressed_state,
+            InputConfig::File {
+                path: mp4_path.to_string_lossy().into_owned(),
+            },
+            None,
+            Some(false),
+        )
+        .await?;
+        Bus::prepare_input_task(&mut compressed_state).await?;
+        let compressed_task = compressed_state
+            .input_task
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no compressed input task"))?;
+        assert_eq!(
+            compressed_task.capacity(),
+            crate::input::AvInputTask::PACKET_CHAN_CAP
+        );
+    }
+    Ok(())
+}
+
 /// Mux from an encoder on a stream that is not index 0 (the audio track):
 /// packets carry the muxed stream's index, the header uses the encoder's
 /// real params, and with no encode config the format picks the encoder
