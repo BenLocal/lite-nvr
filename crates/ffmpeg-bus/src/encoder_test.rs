@@ -587,3 +587,126 @@ fn test_raw_video_input_format_per_encoder() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+fn open_rawvideo_encoder(
+    pixel_format: ffmpeg_next::format::Pixel,
+    width: u32,
+    height: u32,
+) -> anyhow::Result<super::EncoderType> {
+    let codec = ffmpeg_next::encoder::find_by_name("rawvideo")
+        .ok_or_else(|| anyhow::anyhow!("rawvideo encoder not found"))?;
+    let ctx = ffmpeg_next::codec::Context::new_with_codec(codec);
+    let mut enc = ctx.encoder().video()?;
+    enc.set_width(width);
+    enc.set_height(height);
+    enc.set_format(pixel_format);
+    enc.set_time_base(ffmpeg_next::util::mathematics::rescale::TIME_BASE);
+    enc.set_frame_rate(Some(ffmpeg_next::Rational(60, 1)));
+    Ok(super::EncoderType::Video(enc.open()?))
+}
+
+fn solid_bgr24_frame(width: u32, height: u32, pts: i64) -> crate::frame::RawFrame {
+    let mut frame =
+        ffmpeg_next::frame::Video::new(ffmpeg_next::format::Pixel::BGR24, width, height);
+    frame.data_mut(0).fill(0x40);
+    frame.set_pts(Some(pts));
+    crate::frame::RawFrame::Video(crate::frame::RawVideoFrame::from(frame))
+}
+
+/// When a hardware encoder accepts a native format (e.g. BGR24 or DRM_PRIME)
+/// without software conversion and fails at runtime, the fallback to software
+/// must re-prepare the failing frame through the software scaler rather than
+/// replaying the unconverted frame directly to libx264.
+#[test]
+fn test_hardware_encoder_fallback_converts_bgr24_frame_for_software() -> anyhow::Result<()> {
+    use ffmpeg_next::format::Pixel;
+    crate::init()?;
+    let stream = rawvideo_stream(Pixel::BGR24);
+    let mut encoder = Encoder::new(
+        &stream,
+        Settings {
+            width: 64,
+            height: 48,
+            pixel_format: Pixel::YUV420P,
+            codec: Some("libx264".into()),
+            ..Settings::default()
+        },
+        None,
+    )?;
+    encoder.inner = open_rawvideo_encoder(Pixel::BGR24, 64, 48)?;
+    encoder.is_hw = true;
+    encoder.codec_name = "mock_hw_bgr24".to_string();
+    encoder.inject_hw_failure = true;
+
+    let mut packets = 0usize;
+    for pts in 0..5 {
+        encoder.send_frame(solid_bgr24_frame(64, 48, pts))?;
+        while encoder.encoder_receive_packet()?.is_some() {
+            packets += 1;
+        }
+    }
+    encoder.send_eof()?;
+    while encoder.encoder_receive_packet()?.is_some() {
+        packets += 1;
+    }
+
+    assert!(!encoder.is_hw);
+    assert!(
+        encoder.scaler.is_some(),
+        "software fallback must initialize BGR24 -> YUV420P scaler for the replayed frame"
+    );
+    assert_eq!(
+        packets, 5,
+        "all frames including the failed one must encode"
+    );
+    Ok(())
+}
+
+/// A scaler built for the hardware encoder's target format (e.g. NV12) must be
+/// cleared on downgrade so the software encoder (YUV420P) rebuilds its own.
+#[test]
+fn test_hardware_encoder_fallback_resets_stale_scaler_target_format() -> anyhow::Result<()> {
+    use ffmpeg_next::format::Pixel;
+    crate::init()?;
+    let stream = rawvideo_stream(Pixel::BGR24);
+    let mut encoder = Encoder::new(
+        &stream,
+        Settings {
+            width: 64,
+            height: 48,
+            pixel_format: Pixel::YUV420P,
+            codec: Some("libx264".into()),
+            ..Settings::default()
+        },
+        None,
+    )?;
+    encoder.inner = open_rawvideo_encoder(Pixel::NV12, 64, 48)?;
+    encoder.is_hw = true;
+    encoder.codec_name = "mock_hw_nv12".to_string();
+
+    // First frame builds a BGR24 -> NV12 scaler for the simulated hw encoder.
+    encoder.send_frame(solid_bgr24_frame(64, 48, 0))?;
+    while encoder.encoder_receive_packet()?.is_some() {}
+    assert!(encoder.scaler.is_some());
+
+    // Fail on frame 1 so the encoder downgrades to libx264 (YUV420P).
+    encoder.inject_hw_failure = true;
+    let mut post_fallback_packets = 0usize;
+    for pts in 1..5 {
+        encoder.send_frame(solid_bgr24_frame(64, 48, pts))?;
+        while encoder.encoder_receive_packet()?.is_some() {
+            post_fallback_packets += 1;
+        }
+    }
+    encoder.send_eof()?;
+    while encoder.encoder_receive_packet()?.is_some() {
+        post_fallback_packets += 1;
+    }
+
+    assert!(!encoder.is_hw);
+    assert_eq!(
+        post_fallback_packets, 4,
+        "frames 1..5 must convert to YUV420P and encode cleanly after downgrade"
+    );
+    Ok(())
+}

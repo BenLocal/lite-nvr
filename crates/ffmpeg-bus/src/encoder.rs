@@ -8,7 +8,7 @@ use ffmpeg_next::{Dictionary, Rational, Rescale};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    frame::{RawFrame, RawFrameCmd, RawFrameReceiver},
+    frame::{RawFrame, RawFrameCmd, RawFrameReceiver, RawVideoFrame},
     hw,
     packet::{RawPacket, RawPacketCmd, RawPacketReceiver, RawPacketSender},
     scaler::Scaler,
@@ -794,84 +794,123 @@ impl Encoder {
         })
     }
 
-    pub fn send_frame(&mut self, mut frame: RawFrame) -> anyhow::Result<()> {
-        // What to hand the encoder: either the input frame unchanged, or a set
-        // of derived frames (a scaled video frame, or resampled/reframed audio
-        // frames). Computed while borrowing `frame`, then acted on afterwards so
-        // the original frame can be moved into the copy path.
-        enum Outbound {
-            Original,
-            Frames(Vec<RawFrame>),
+    fn prepare_video_frame(&mut self, vf: &RawVideoFrame) -> anyhow::Result<RawFrame> {
+        let (ef, ew, eh) = match &self.inner {
+            EncoderType::Video(e) => (e.format(), e.width(), e.height()),
+            _ => anyhow::bail!("video frame sent to non-video encoder"),
+        };
+        // RKMPP opened for DRM_PRIME input reads the capture buffer itself.
+        #[cfg(feature = "rockchip")]
+        if ef == ffmpeg_next::format::Pixel::DRM_PRIME {
+            let dmabuf = vf
+                .dmabuf()
+                .ok_or_else(|| anyhow::anyhow!("DRM_PRIME encoder got a frame without DMABUF"))?;
+            let drm = crate::v4l2_dmabuf::drm_frame(dmabuf, vf.pts())?;
+            return Ok(RawFrame::Video(drm.into()));
+        }
+        // Read-only: the scaler writes into a new frame.
+        let f = vf.as_video();
+        if f.format() != ef || f.width() != ew || f.height() != eh {
+            // (Re)build on first use and whenever the source changes
+            // resolution / format mid-stream: a stale scaler rejects
+            // every frame (InputChanged) and the output goes dark.
+            let input_key = (f.format(), f.width(), f.height());
+            if self.scaler_input != Some(input_key) {
+                self.scaler = None;
+                self.scaler_input = Some(input_key);
+            }
+            if self.scaler.is_none() {
+                self.scaler = Some(Scaler::new(ffmpeg_next::software::scaling::Context::get(
+                    f.format(),
+                    f.width(),
+                    f.height(),
+                    ef,
+                    ew,
+                    eh,
+                    ffmpeg_next::software::scaling::flag::Flags::empty(),
+                )?));
+            }
+
+            let mut converted = ffmpeg_next::frame::Video::empty();
+            self.scaler.as_mut().unwrap().run(f, &mut converted)?;
+            // Copy over PTS from old frame.
+            converted.set_pts(f.pts());
+            Ok(RawFrame::Video(converted.into()))
+        } else {
+            Ok(RawFrame::Video(vf.clone()))
+        }
+    }
+
+    fn send_video_frame(&mut self, mut vf: RawVideoFrame) -> anyhow::Result<()> {
+        // Decoded and raw-video frames carry PTS in the input stream's
+        // time base; the encoder runs in its own (1/1_000_000), and its
+        // packets are tagged with that, so convert before encoding or
+        // the output plays back at the wrong speed.
+        let src_tb = self.stream.time_base();
+        if src_tb.numerator() > 0
+            && src_tb != self.encoder_time_base
+            && let Some(pts) = vf.pts()
+        {
+            vf.set_pts(Some(pts.rescale(src_tb, self.encoder_time_base)));
+        }
+        if let (Some(fps), Some(pts)) = (self.video_fps, vf.pts()) {
+            if self.next_video_pts.is_some_and(|next| pts < next) {
+                return Ok(());
+            }
+            let interval = (1_000_000 / i64::from(fps.max(1))).max(1);
+            let next = self.next_video_pts.unwrap_or(pts);
+            let steps = pts.saturating_sub(next) / interval + 1;
+            self.next_video_pts = Some(next.saturating_add(steps.saturating_mul(interval)));
         }
 
-        let action = match &mut frame {
-            RawFrame::Video(vf) => {
-                // Decoded and raw-video frames carry PTS in the input stream's
-                // time base; the encoder runs in its own (1/1_000_000), and its
-                // packets are tagged with that, so convert before encoding or
-                // the output plays back at the wrong speed.
-                let src_tb = self.stream.time_base();
-                if src_tb.numerator() > 0
-                    && src_tb != self.encoder_time_base
+        #[cfg(test)]
+        let injected = std::mem::take(&mut self.inject_hw_failure);
+        #[cfg(not(test))]
+        let injected = false;
+
+        let result = self.prepare_video_frame(&vf).and_then(|prepared| {
+            if injected {
+                Err(anyhow::anyhow!("injected hardware encoder failure"))
+            } else {
+                self.inner.send_frame(prepared, self.frame_index)
+            }
+        });
+        match result {
+            Ok(()) => {}
+            Err(e) if self.is_hw => {
+                log::warn!(
+                    "stream {}: hardware encode failed at runtime ({e:#}); \
+                     falling back to software encoder",
+                    self.stream.index()
+                );
+                let old_tb = self.encoder_time_base;
+                self.downgrade_to_software()?;
+                if old_tb.numerator() > 0
+                    && old_tb != self.encoder_time_base
                     && let Some(pts) = vf.pts()
                 {
-                    vf.set_pts(Some(pts.rescale(src_tb, self.encoder_time_base)));
+                    vf.set_pts(Some(pts.rescale(old_tb, self.encoder_time_base)));
                 }
-                if let (Some(fps), Some(pts)) = (self.video_fps, vf.pts()) {
-                    if self.next_video_pts.is_some_and(|next| pts < next) {
-                        return Ok(());
-                    }
-                    let interval = (1_000_000 / i64::from(fps.max(1))).max(1);
-                    let next = self.next_video_pts.unwrap_or(pts);
-                    let steps = pts.saturating_sub(next) / interval + 1;
-                    self.next_video_pts = Some(next.saturating_add(steps.saturating_mul(interval)));
-                }
-                let (ef, ew, eh) = match &self.inner {
-                    EncoderType::Video(e) => (e.format(), e.width(), e.height()),
-                    _ => anyhow::bail!("video frame sent to non-video encoder"),
-                };
-                // RKMPP opened for DRM_PRIME input reads the capture buffer itself.
-                #[cfg(feature = "rockchip")]
-                if ef == ffmpeg_next::format::Pixel::DRM_PRIME {
-                    let dmabuf = vf.dmabuf().ok_or_else(|| {
-                        anyhow::anyhow!("DRM_PRIME encoder got a frame without DMABUF")
-                    })?;
-                    let drm = crate::v4l2_dmabuf::drm_frame(dmabuf, vf.pts())?;
-                    return self.send_to_inner(RawFrame::Video(drm.into()));
-                }
-                // Read-only: the scaler writes into a new frame.
-                let f = vf.as_video();
-                if f.format() != ef || f.width() != ew || f.height() != eh {
-                    // (Re)build on first use and whenever the source changes
-                    // resolution / format mid-stream: a stale scaler rejects
-                    // every frame (InputChanged) and the output goes dark.
-                    let input_key = (f.format(), f.width(), f.height());
-                    if self.scaler_input != Some(input_key) {
-                        self.scaler = None;
-                        self.scaler_input = Some(input_key);
-                    }
-                    if self.scaler.is_none() {
-                        self.scaler =
-                            Some(Scaler::new(ffmpeg_next::software::scaling::Context::get(
-                                f.format(),
-                                f.width(),
-                                f.height(),
-                                ef,
-                                ew,
-                                eh,
-                                ffmpeg_next::software::scaling::flag::Flags::empty(),
-                            )?));
-                    }
-
-                    let mut converted = ffmpeg_next::frame::Video::empty();
-                    self.scaler.as_mut().unwrap().run(f, &mut converted)?;
-                    // Copy over PTS from old frame.
-                    converted.set_pts(f.pts());
-                    Outbound::Frames(vec![RawFrame::Video(converted.into())])
-                } else {
-                    Outbound::Original
-                }
+                // Re-prepare from the original pixel frame so DRM_PRIME or
+                // hardware-native formats (e.g. BGR24) run software conversion.
+                let fallback = self.prepare_video_frame(&vf)?;
+                self.inner.send_frame(fallback, self.frame_index)?;
             }
+            Err(e) => return Err(e),
+        }
+        self.frame_index += 1;
+        Ok(())
+    }
+
+    fn send_audio_frame(&mut self, frame: RawFrame) -> anyhow::Result<()> {
+        self.inner.send_frame(frame, self.frame_index)?;
+        self.frame_index += 1;
+        Ok(())
+    }
+
+    pub fn send_frame(&mut self, frame: RawFrame) -> anyhow::Result<()> {
+        match frame {
+            RawFrame::Video(vf) => self.send_video_frame(vf),
             RawFrame::Audio(af) => {
                 let (rate, fmt, layout, frame_size) = match &self.inner {
                     EncoderType::Audio(e) => {
@@ -887,57 +926,13 @@ impl Encoder {
                 let resampler = self.audio_resampler.as_mut().unwrap();
                 resampler.push(in_af, self.stream.time_base())?;
                 let chunks = resampler.drain()?;
-                Outbound::Frames(
-                    chunks
-                        .into_iter()
-                        .map(|c| RawFrame::Audio(c.into()))
-                        .collect(),
-                )
-            }
-        };
-
-        match action {
-            Outbound::Original => self.send_to_inner(frame)?,
-            Outbound::Frames(frames) => {
-                for f in frames {
-                    self.send_to_inner(f)?;
+                for c in chunks {
+                    self.send_audio_frame(RawFrame::Audio(c.into()))?;
                     self.buffer_audio_packets()?;
                 }
+                Ok(())
             }
         }
-        Ok(())
-    }
-
-    /// Hand one frame to the codec. A hardware encoder can open cleanly yet
-    /// fail on real frames (as QSV decoders do here); then downgrade to
-    /// software once and replay the frame, instead of producing nothing.
-    fn send_to_inner(&mut self, frame: RawFrame) -> anyhow::Result<()> {
-        // Arc clone (no pixel copy), only needed while on hardware.
-        let retry = self.is_hw.then(|| frame.clone());
-        #[cfg(test)]
-        let injected = std::mem::take(&mut self.inject_hw_failure);
-        #[cfg(not(test))]
-        let injected = false;
-        let result = if injected {
-            Err(anyhow::anyhow!("injected hardware encoder failure"))
-        } else {
-            self.inner.send_frame(frame, self.frame_index)
-        };
-        match (result, retry) {
-            (Ok(()), _) => {}
-            (Err(e), Some(frame)) => {
-                log::warn!(
-                    "stream {}: hardware encode failed at runtime ({e:#}); \
-                     falling back to software encoder",
-                    self.stream.index()
-                );
-                self.downgrade_to_software()?;
-                self.inner.send_frame(frame, self.frame_index)?;
-            }
-            (Err(e), None) => return Err(e),
-        }
-        self.frame_index += 1;
-        Ok(())
     }
 
     /// Replace the hardware video codec with the first software candidate for
@@ -970,6 +965,8 @@ impl Encoder {
                     self.encoder_time_base = time_base;
                     self.is_hw = false;
                     self.codec_name = candidate.name;
+                    self.scaler = None;
+                    self.scaler_input = None;
                     return Ok(());
                 }
                 Err(e) => last_err = Some(e),
@@ -998,7 +995,7 @@ impl Encoder {
             Vec::new()
         };
         for chunk in chunks {
-            self.send_to_inner(RawFrame::Audio(chunk.into()))?;
+            self.send_audio_frame(RawFrame::Audio(chunk.into()))?;
             self.buffer_audio_packets()?;
         }
         self.inner.send_eof()
