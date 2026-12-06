@@ -3,7 +3,9 @@ use std::time::Duration;
 use turso::{Builder, Connection, Database};
 
 /// How long a connection waits for another writer's lock before giving up.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Sized at 30s to survive multi-writer WAL contention under CPU/I/O load,
+/// since turso's busy handler retries without FIFO fairness.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct DatabaseConfig<'a> {
     url: &'a str,
