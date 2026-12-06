@@ -13,6 +13,7 @@ use crate::zlm::media_cache::MediaCache;
 
 /// A live pull: the ZLM receiver (kept alive) plus the GB media dialog.
 struct ActiveSession {
+    session_id: u64,
     _receiver: Box<dyn ReceiverHandle>,
     session: MediaSession,
     forwarder: Option<(
@@ -24,6 +25,9 @@ struct ActiveSession {
 
 const DEFAULT_TCP_ACTIVE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[cfg(test)]
+type ReaderCountProbe = std::sync::Arc<dyn Fn(&str) -> i32 + Send + Sync>;
+
 pub struct GbBridge {
     server: GbServer,
     media_ip: String,
@@ -32,9 +36,12 @@ pub struct GbBridge {
     active: Mutex<HashMap<String, ActiveSession>>,
     operations: crate::lifecycle::KeyedLocks,
     shutting_down: std::sync::atomic::AtomicBool,
+    next_session_id: std::sync::atomic::AtomicU64,
     media_cache: MediaCache,
     control: ZlmControl,
     tcp_active_connect_timeout: std::time::Duration,
+    #[cfg(test)]
+    reader_count_override: Option<ReaderCountProbe>,
 }
 
 /// One row of `GET /gb/streams`: a gb stream mapping plus its live status and
@@ -63,9 +70,12 @@ impl GbBridge {
             active: Mutex::new(HashMap::new()),
             operations: Default::default(),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
+            next_session_id: std::sync::atomic::AtomicU64::new(1),
             media_cache: MediaCache,
             control,
             tcp_active_connect_timeout: DEFAULT_TCP_ACTIVE_CONNECT_TIMEOUT,
+            #[cfg(test)]
+            reader_count_override: None,
         }
     }
 
@@ -73,6 +83,28 @@ impl GbBridge {
     pub(crate) fn with_tcp_active_connect_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.tcp_active_connect_timeout = timeout;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_reader_count_probe(mut self, probe: ReaderCountProbe) -> Self {
+        self.reader_count_override = Some(probe);
+        self
+    }
+
+    pub fn active_session_id(&self, stream_id: &str) -> Option<u64> {
+        self.active
+            .lock()
+            .unwrap()
+            .get(stream_id)
+            .map(|s| s.session_id)
+    }
+
+    fn current_reader_count(&self, stream_id: &str) -> i32 {
+        #[cfg(test)]
+        if let Some(probe) = &self.reader_count_override {
+            return probe(stream_id);
+        }
+        self.media_cache.total_reader_count("rtp", stream_id)
     }
 
     pub fn server(&self) -> &GbServer {
@@ -254,9 +286,13 @@ impl GbBridge {
         } else {
             None
         };
+        let session_id = self
+            .next_session_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.active.lock().unwrap().insert(
             stream_id.to_string(),
             ActiveSession {
+                session_id,
                 _receiver: handle,
                 session,
                 forwarder,
@@ -274,12 +310,42 @@ impl GbBridge {
         Ok(())
     }
 
-    /// ZLM `on_media_no_reader`: last viewer left — BYE and release.
-    pub async fn handle_media_no_reader(&self, stream_id: &str) {
+    /// ZLM `on_media_no_reader`: last viewer left — BYE and release, unless a
+    /// new viewer reconnected or the session was already replaced before we
+    /// acquired the stream lock.
+    #[cfg(test)]
+    pub(crate) async fn handle_media_no_reader(&self, stream_id: &str) {
+        self.handle_media_no_reader_for_session(stream_id, None)
+            .await;
+    }
+
+    pub async fn handle_media_no_reader_for_session(
+        &self,
+        stream_id: &str,
+        expected_session_id: Option<u64>,
+    ) {
         if crate::audiomixer::MIXER.has_source(stream_id) {
             return;
         }
         let _operation = self.operations.lock(stream_id).await;
+        if crate::audiomixer::MIXER.has_source(stream_id) {
+            return;
+        }
+        if let Some(expected) = expected_session_id
+            && self.active_session_id(stream_id) != Some(expected)
+        {
+            log::debug!(
+                "gb28181: skip stale no_reader for stream {stream_id} (expected session {expected})"
+            );
+            return;
+        }
+        let readers = self.current_reader_count(stream_id);
+        if readers > 0 {
+            log::debug!(
+                "gb28181: skip teardown for stream {stream_id}, {readers} active reader(s) remain"
+            );
+            return;
+        }
         self.teardown(stream_id).await;
     }
 

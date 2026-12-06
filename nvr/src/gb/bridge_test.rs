@@ -341,3 +341,85 @@ async fn pull_active_connect_timeout_sends_bye() {
     client.shutdown();
     answerer.abort();
 }
+
+#[tokio::test]
+async fn no_reader_skips_teardown_when_readers_reconnected() {
+    let scfg = GbServerConfig::new(PLATFORM, DOMAIN, "127.0.0.1:0".parse().unwrap());
+    let (server, mut server_events) = GbServer::bind(scfg).await.unwrap();
+    let server_addr = server.local_addr();
+    let readers = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(1));
+    let probe = readers.clone();
+    let bridge = GbBridge::new(
+        server,
+        "127.0.0.1".into(),
+        Box::new(FakeReceiver::default()),
+        crate::zlm::cmd::ZlmControl::spawn(),
+    )
+    .with_reader_count_probe(std::sync::Arc::new(move |_| {
+        probe.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+
+    let (client, answerer) = spawn_answering_client(server_addr).await;
+    wait_registered(&mut server_events).await;
+
+    bridge.register_mapping("cam-readers", DEVICE, CHANNEL, Transport::Udp);
+    assert!(bridge.handle_media_not_found("cam-readers").await);
+    let session_id = bridge.active_session_id("cam-readers").unwrap();
+
+    // A new viewer arrived before teardown acquired the lock -> must stay active.
+    bridge
+        .handle_media_no_reader_for_session("cam-readers", Some(session_id))
+        .await;
+    assert!(bridge.is_active("cam-readers"));
+
+    // Once readers drop to 0, teardown proceeds normally.
+    readers.store(0, std::sync::atomic::Ordering::SeqCst);
+    bridge
+        .handle_media_no_reader_for_session("cam-readers", Some(session_id))
+        .await;
+    assert!(!bridge.is_active("cam-readers"));
+
+    client.shutdown();
+    answerer.abort();
+}
+
+#[tokio::test]
+async fn stale_no_reader_skips_teardown_for_replacement_session() {
+    let scfg = GbServerConfig::new(PLATFORM, DOMAIN, "127.0.0.1:0".parse().unwrap());
+    let (server, mut server_events) = GbServer::bind(scfg).await.unwrap();
+    let server_addr = server.local_addr();
+    let bridge = GbBridge::new(
+        server,
+        "127.0.0.1".into(),
+        Box::new(FakeReceiver::default()),
+        crate::zlm::cmd::ZlmControl::spawn(),
+    );
+
+    let (client, answerer) = spawn_answering_client(server_addr).await;
+    wait_registered(&mut server_events).await;
+
+    bridge.register_mapping("cam-gen", DEVICE, CHANNEL, Transport::Udp);
+    assert!(bridge.handle_media_not_found("cam-gen").await);
+    let session1 = bridge.active_session_id("cam-gen").unwrap();
+
+    // Session 1 ends and session 2 starts.
+    bridge.handle_media_no_reader("cam-gen").await;
+    assert!(!bridge.is_active("cam-gen"));
+    assert!(bridge.handle_media_not_found("cam-gen").await);
+    let session2 = bridge.active_session_id("cam-gen").unwrap();
+    assert_ne!(session1, session2);
+
+    // Delayed no_reader from session 1 must not tear down session 2 even at 0 readers.
+    bridge
+        .handle_media_no_reader_for_session("cam-gen", Some(session1))
+        .await;
+    assert!(bridge.is_active("cam-gen"));
+
+    bridge
+        .handle_media_no_reader_for_session("cam-gen", Some(session2))
+        .await;
+    assert!(!bridge.is_active("cam-gen"));
+
+    client.shutdown();
+    answerer.abort();
+}

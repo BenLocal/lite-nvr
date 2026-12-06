@@ -124,6 +124,21 @@ impl MediaCache {
         found
     }
 
+    /// Total active reader count across all schemas for `(app, stream)`.
+    pub fn total_reader_count(&self, app: &str, stream: &str) -> i32 {
+        let mut max_readers = 0;
+        MediaSource::for_each(
+            |src| {
+                max_readers = max_readers.max(src.total_reader_count());
+            },
+            None, // any schema
+            None, // any vhost
+            Some(app),
+            Some(stream),
+        );
+        max_readers
+    }
+
     /// Media info (reader counts + tracks) of the source registered for
     /// `(app, stream)`, or `None` if nothing is publishing. Returns the first
     /// match if the stream is registered under several schemas.

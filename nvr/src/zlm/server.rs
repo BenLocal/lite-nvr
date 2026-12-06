@@ -145,9 +145,14 @@ pub(crate) fn start_zlm_server(
                     let Some(bridge) = crate::gb::bridge() else {
                         return;
                     };
+                    let Some(session_id) = bridge.active_session_id(&stream) else {
+                        return;
+                    };
                     let runtime_inner = runtime_nr.clone();
                     runtime_inner.spawn(async move {
-                        bridge.handle_media_no_reader(&stream).await;
+                        bridge
+                            .handle_media_no_reader_for_session(&stream, Some(session_id))
+                            .await;
                     });
                 });
                 let runtime_clone = runtime.clone();
