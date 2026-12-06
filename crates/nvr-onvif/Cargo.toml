@@ -10,7 +10,6 @@ onvif = { git = "https://github.com/lumeohq/onvif-rs" }
 schema = { git = "https://github.com/lumeohq/onvif-rs" }
 tokio = { workspace = true }
 futures = { workspace = true }
-anyhow = { workspace = true }
 serde = { workspace = true }
 url = "2"
 

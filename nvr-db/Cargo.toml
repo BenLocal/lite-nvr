@@ -6,8 +6,6 @@ edition = "2024"
 [dependencies]
 turso = { workspace = true }
 anyhow = { workspace = true }
-tokio = { workspace = true }
-futures = { workspace = true }
 rust-embed = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
@@ -17,3 +15,5 @@ argon2 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
