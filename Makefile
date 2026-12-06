@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 .PHONY: help install-deps download-asr-libs download-asr-models asr-demo xvfb install-watch zlm-sync build run watch dummy check test test-scripts test-nvr test-nvr-asr test-ffmpeg-bus \
-        fmt fmt-check frontend-install frontend-build frontend-dev frontend-lint \
+        fmt fmt-check lint-rust lint-repo verify-formal frontend-install frontend-build frontend-dev frontend-lint \
         frontend-typecheck package clean clean-frontend
 
 PROJECT_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
@@ -109,6 +109,9 @@ help:
 	@echo "  test-ffmpeg-bus    Run ffmpeg-bus crate tests"
 	@echo "  fmt                cargo fmt"
 	@echo "  fmt-check          cargo fmt --check"
+	@echo "  lint-rust          cargo clippy await-lock checks across workspace"
+	@echo "  lint-repo          Run repository invariant checks"
+	@echo "  verify-formal      Run Z3 formal verification of core state machines"
 	@echo "  frontend-lint      Dashboard ESLint"
 	@echo "  frontend-typecheck Dashboard type check"
 	@echo ""
@@ -248,6 +251,15 @@ fmt:
 
 fmt-check:
 	cargo fmt --check
+
+lint-rust: zlm-sync
+	cargo clippy --workspace --lib --tests -- -A warnings -D clippy::await_holding_lock -D clippy::await_holding_refcell_ref
+
+lint-repo:
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/tests/repo_invariants_test.py
+
+verify-formal:
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/formal_verify_invariants.py
 
 frontend-install:
 	cd $(DASHBOARD_DIR) && npm ci

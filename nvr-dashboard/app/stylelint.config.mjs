@@ -13,5 +13,12 @@ export default {
         ignorePseudoClasses: ['deep', 'global', 'slotted'],
       },
     ],
+    'declaration-property-value-disallowed-list': {
+      '/^background(-color)?$/': [
+        '/^#fff(?:fff)?$/i',
+        '/^white$/i',
+        '/^rgb\\(\\s*255\\s*,\\s*255\\s*,\\s*255\\s*\\)$/i',
+      ],
+    },
   },
 }

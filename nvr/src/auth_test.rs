@@ -172,3 +172,8 @@ async fn revoke_forgets_the_token() {
     revoke(&token).await.unwrap();
     assert!(validate(&token).await.is_none());
 }
+
+#[test]
+fn exempt_paths_only_contains_login() {
+    assert_eq!(EXEMPT_PATHS, &["/user/login"]);
+}

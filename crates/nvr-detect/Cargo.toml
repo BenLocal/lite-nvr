@@ -13,7 +13,7 @@ serde_json = { workspace = true }
 usls = { version = "0.1.11", default-features = false, features = ["ort-load-dynamic", "yolo", "github", "image-default-formats"] }
 
 [dev-dependencies]
-image = "0.25"
+image = { workspace = true, features = ["jpeg", "png"] }
 clap = { version = "4", features = ["derive"] }
 env_logger = { workspace = true }
 

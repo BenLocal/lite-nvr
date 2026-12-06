@@ -7,6 +7,7 @@ on:
       - '**/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/pre_install_deps.sh'
+      - 'scripts/tests/**'
       - '.github/workflows/rust-check.yml'
   pull_request:
     paths:
@@ -14,6 +15,7 @@ on:
       - '**/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/pre_install_deps.sh'
+      - 'scripts/tests/**'
       - '.github/workflows/rust-check.yml'
 
 jobs:
@@ -81,8 +83,17 @@ jobs:
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Cargo fmt check
+        run: cargo fmt --check
+
       - name: Cargo check (workspace)
         run: cargo check --workspace
+
+      - name: Cargo clippy (async lock invariants)
+        run: cargo clippy --workspace --lib --tests -- -A warnings -D clippy::await_holding_lock -D clippy::await_holding_refcell_ref
+
+      - name: Repository invariants and script tests
+        run: make test-scripts
 
       - name: Cargo test (workspace, no doctest, skip bin harness)
         run: cargo test --workspace --lib --tests --no-fail-fast
