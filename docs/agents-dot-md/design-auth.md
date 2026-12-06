@@ -1,6 +1,6 @@
 # 鉴权设计要点
 
-> 会话 token 的存储、过期、吊销规则，`?token=` 的取舍，以及哪些入口刻意不鉴权；改登录、用户管理或新增绕开 `/api` 的入口前先看本文。
+> 会话 token、免鉴权入口与 `?token=` 取舍；改登录/鉴权前先看。
 
 原设计稿：2026-07-13「Auth: real sessions, API-wide enforcement, user management」（已落地）。实现位置：`nvr/src/auth.rs`、`nvr-db/src/session.rs`、`nvr-db/src/user.rs`、`nvr/src/handler/user.rs`，前端 `src/auth/token.ts`、`src/api/request.ts`。
 

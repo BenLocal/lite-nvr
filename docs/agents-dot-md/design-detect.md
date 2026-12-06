@@ -1,6 +1,6 @@
 # 目标检测设计要点
 
-> 实时多模型 YOLO 检测（`crates/nvr-detect` + `nvr/src/detect`）与按设备检测配置（device-config Phase 1）的范围、取舍、清单与环境变量语义、API/UI 契约及端到端验证步骤；启动顺序、auto-start 重试、大栈线程、清单缺失不阻塞启动见 `architecture.md`。
+> 多模型 YOLO 检测与按设备配置的范围、清单语义与 API/UI 契约。
 
 ## 一、范围
 

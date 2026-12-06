@@ -1,6 +1,6 @@
 # GB28181 设计要点
 
-> NVR 作为 GB28181 上级平台（SIP UAS）：`crates/gb28181` 只管信令，`nvr/src/gb` 做按需拉流桥，媒体全交给 ZLM `RtpServer`；目前只做了实时点播和 PTZ，平台侧回放没有做；本地测试用 `make dummy`。
+> GB28181 上级平台（SIP 信令 + 按需拉流桥，仅实时点播与 PTZ）；测试用 `make dummy`。
 
 ## 范围与阶段边界
 

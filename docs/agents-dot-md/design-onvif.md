@@ -1,6 +1,6 @@
 # ONVIF 设计要点
 
-> NVR 只做 ONVIF 客户端：负责发现摄像头、解析 RTSP URI、下发 PTZ，媒体照旧走 RTSP→ZLM 管道；本地测试用 dummy-onvif-camera 模拟 ONVIF 服务。
+> ONVIF 客户端（发现、RTSP URI 解析、PTZ）；本地用 `dummy-onvif-camera` 测试。
 
 ## 范围
 

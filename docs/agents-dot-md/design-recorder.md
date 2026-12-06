@@ -1,6 +1,6 @@
 # 录像设计要点
 
-> 线上录像链路（ZLM HLS 分片归档）与独立的 `nvr-recorder` crate 各自的分段、元数据、保留、外送语义和调用方约束；动录像、回放、清理或外送前先看本文。
+> ZLM HLS 录像归档与 `nvr-recorder` 的分段、保留与外送约束；动录像/回放前先看。
 
 原设计稿：2026-07-15「RTSP segment recorder crate (`nvr-recorder`)」及其实施计划。**注意**：该 crate 已经实现，但**至今没有接进 `nvr`**（`nvr/Cargo.toml` 不依赖它）。线上录像走的是第一节描述的 ZLM 链路。
 

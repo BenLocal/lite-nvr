@@ -1,6 +1,6 @@
 # 媒体管线拆分设计要点
 
-> `media-pipe-core` / `media-pipe-zlm` 为什么这样拆、边界在哪、调用方必须遵守的约束；改管线输出或接新媒体服务器前先看本文。
+> `media-pipe-core` / `media-pipe-zlm` 拆分边界与调用约束；改管线输出前先看。
 
 原设计稿：2026-06-30「split `nvr/src/media` into reusable crates」（已落地，原 `nvr/src/media/` 已删除）。依赖方向硬规则见 `architecture.md`，这里只记取舍与不变量。
 
