@@ -227,6 +227,11 @@ impl AvInputTask {
         self.chan_cap
     }
 
+    #[cfg(test)]
+    pub(crate) fn sender(&self) -> &RawPacketSender {
+        &self.raw_chan
+    }
+
     /// Still reading (or not yet started). The reader cancels itself at EOF.
     pub(crate) fn is_running(&self) -> bool {
         !self.cancel.is_cancelled()

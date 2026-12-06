@@ -1490,16 +1490,22 @@ impl Bus {
             .ok_or(anyhow::anyhow!("no matching stream in input"))?
             .clone();
         let target_stream_index = target_stream.index();
+        let gate_video = target_stream.is_video()
+            && !crate::decoder::intra_only(target_stream.parameters().id());
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Option<VideoFrame>>(256);
         tokio::spawn(async move {
+            let mut gate = KeyframeGate::default();
             loop {
                 match input_receiver.recv().await {
                     Ok(RawPacketCmd::Data(packet)) => {
-                        if packet.index() == target_stream_index
-                            && tx.send(Some(VideoFrame::from(packet))).await.is_err()
-                        {
-                            break;
+                        if packet.index() == target_stream_index {
+                            if gate_video && !gate.admit(target_stream_index, packet.is_key()) {
+                                continue;
+                            }
+                            if tx.send(Some(VideoFrame::from(packet))).await.is_err() {
+                                break;
+                            }
                         }
                     }
                     Ok(RawPacketCmd::EOF) => {
@@ -1508,6 +1514,9 @@ impl Bus {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                         log::warn!("demuxed input_receiver lagged, dropped {} messages", n);
+                        if gate_video {
+                            gate.mark_gap(target_stream_index);
+                        }
                         continue;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

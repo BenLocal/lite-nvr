@@ -2743,3 +2743,73 @@ async fn test_encoded_output_ends_after_input_eof() -> anyhow::Result<()> {
     bus.stop_and_join().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_demuxed_output_drops_non_keyframes_after_lag() -> anyhow::Result<()> {
+    use crate::packet::RawPacketCmd;
+    let path = test_mp4_path();
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut input = AvInput::new(path.to_str().unwrap_or_default(), None, None)?;
+    let video = input
+        .streams()
+        .values()
+        .find(|s| s.is_video())
+        .ok_or_else(|| anyhow::anyhow!("no video"))?
+        .clone();
+    let idx = video.index();
+    let mut packets = Vec::new();
+    while let Some(p) = input.read_packet() {
+        if p.index() == idx {
+            packets.push(p);
+        }
+    }
+    assert!(packets.len() >= 10 && packets[0].is_key());
+
+    let input_task = crate::input::AvInputTask::with_capacity(2);
+    let mut state = super::BusState::new();
+    state.input_streams = vec![video.clone()];
+    state.input_task = Some(input_task);
+    let (_, mut stream) = Bus::create_demuxed_output_stream(&mut state, idx).await?;
+    let tx = state.input_task.as_ref().unwrap().sender().clone();
+
+    // Send frame 0 (keyframe) and wait until it lands in the demuxed stream.
+    let _ = tx.send(RawPacketCmd::Data(packets[0].clone()));
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await?
+        .flatten()
+        .ok_or_else(|| anyhow::anyhow!("missing first keyframe"))?;
+    assert!(first.is_key);
+
+    // Burst 5 packets through the 2-slot broadcast ring to trigger RecvError::Lagged,
+    // ensuring non-keyframes (packets 1..5) are skipped until a fresh keyframe arrives.
+    for p in packets.iter().skip(1).take(5) {
+        let _ = tx.send(RawPacketCmd::Data(p.clone()));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // Send a trailing non-keyframe: must still be gated after lag.
+    if let Some(non_key) = packets.iter().find(|p| !p.is_key()) {
+        let _ = tx.send(RawPacketCmd::Data(non_key.clone()));
+    }
+    // Send a fresh keyframe and EOF: the fresh keyframe must reopen the stream.
+    let _ = tx.send(RawPacketCmd::Data(packets[0].clone()));
+    let _ = tx.send(RawPacketCmd::EOF);
+
+    let mut received = Vec::new();
+    while let Some(Some(vf)) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await?
+    {
+        received.push(vf.is_key);
+    }
+    assert_eq!(
+        received.last().copied(),
+        Some(true),
+        "stream must resume on keyframe after lag; received={received:?}"
+    );
+    assert!(
+        received.len() <= 2,
+        "non-keyframes after lag must be gated; received={received:?}"
+    );
+    Ok(())
+}

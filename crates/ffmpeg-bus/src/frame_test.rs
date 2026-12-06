@@ -167,3 +167,27 @@ fn raw_packet_frame_copies_before_write() {
     assert_eq!(kept.packet().data().unwrap()[0], 0);
     assert_eq!(frame.as_video().data(0)[0], 200);
 }
+
+#[test]
+fn test_raw_video_frame_pts_ms_scales_and_guards_zero_den() {
+    let mut video = ffmpeg_next::frame::Video::new(ffmpeg_next::format::Pixel::YUV420P, 4, 4);
+    video.set_pts(Some(90_000));
+    let frame = RawVideoFrame::from(video);
+    assert_eq!(frame.pts_ms(ffmpeg_next::Rational(1, 90_000)), Some(1000));
+    assert_eq!(frame.pts_ms(ffmpeg_next::Rational(1, 30)), Some(3_000_000));
+    assert_eq!(frame.pts_ms(ffmpeg_next::Rational(1, 0)), None);
+    assert_eq!(frame.pts_ms(ffmpeg_next::Rational(-1, 90_000)), None);
+
+    let mut video_half = ffmpeg_next::frame::Video::new(ffmpeg_next::format::Pixel::YUV420P, 4, 4);
+    video_half.set_pts(Some(15));
+    assert_eq!(
+        RawVideoFrame::from(video_half).pts_ms(ffmpeg_next::Rational(1, 30)),
+        Some(500)
+    );
+
+    let unset = ffmpeg_next::frame::Video::new(ffmpeg_next::format::Pixel::YUV420P, 4, 4);
+    assert_eq!(
+        RawVideoFrame::from(unset).pts_ms(ffmpeg_next::Rational(1, 90_000)),
+        None
+    );
+}

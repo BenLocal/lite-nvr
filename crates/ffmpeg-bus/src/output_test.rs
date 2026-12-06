@@ -152,3 +152,17 @@ async fn test_network_output_write_is_interruptible() -> anyhow::Result<()> {
     assert!(res.is_err(), "interrupted write reports an error");
     Ok(())
 }
+
+#[test]
+fn test_av_output_stream_drop_before_split_frees_custom_pb() -> anyhow::Result<()> {
+    crate::init()?;
+    let mut stream = AvOutputStream::new("mp4")?;
+    // Dropping before `into_split` must clean up custom AVIOContext & buffer,
+    // and calling `output_raw_packetized_buf_end` again afterwards is a safe no-op.
+    drop(stream);
+    stream = AvOutputStream::new("h264")?;
+    let (mut writer, _reader) = stream.into_split();
+    crate::output::output_raw_packetized_buf_end(writer.inner_mut());
+    crate::output::output_raw_packetized_buf_end(writer.inner_mut());
+    Ok(())
+}

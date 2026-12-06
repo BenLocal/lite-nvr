@@ -179,9 +179,18 @@ struct Buffer {
     dmabuf: OwnedFd,
 }
 
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // SAFETY: mapped in `DmabufCapture::open` with `self.len`; `Device`
+        // keeps `buffers` alive until after all `Arc<Device>` packet
+        // references drop, and on partial-open failure no packets exist yet.
+        let _ = unsafe { rustix::mm::munmap(self.map, self.len) };
+    }
+}
+
 struct Device {
-    fd: OwnedFd,
     buffers: Vec<Buffer>,
+    fd: OwnedFd,
     in_flight: AtomicUsize,
     streaming: AtomicBool,
 }
@@ -204,11 +213,6 @@ impl Drop for Device {
     fn drop(&mut self) {
         if self.streaming.swap(false, Ordering::SeqCst) {
             let _ = sys::stream(&self.fd, false);
-        }
-        for buffer in &self.buffers {
-            // SAFETY: mapped in `DmabufCapture::open` with this length; nothing
-            // references it any more (all packets hold the Arc<Device>).
-            let _ = unsafe { rustix::mm::munmap(buffer.map, buffer.len) };
         }
     }
 }

@@ -264,11 +264,14 @@ impl RawVideoFrame {
     }
 
     pub fn pts_ms(&self, time_base: Rational) -> Option<u64> {
+        let num = u64::try_from(time_base.numerator()).ok()?;
+        let den = u64::try_from(time_base.denominator())
+            .ok()
+            .filter(|&d| d > 0)?;
         self.frame.pts().map(|pts| {
-            let pts_u = pts.max(0) as u64;
-            let num = time_base.numerator() as u64;
-            let den = time_base.denominator() as u64;
-            pts_u * num / den
+            let pts_u = u128::from(pts.max(0) as u64);
+            let ms = pts_u * u128::from(num) * 1000 / u128::from(den);
+            u64::try_from(ms).unwrap_or(u64::MAX)
         })
     }
 }

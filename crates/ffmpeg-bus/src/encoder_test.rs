@@ -534,11 +534,13 @@ fn video_fps_limit_drops_frames_without_changing_timeline() -> anyhow::Result<()
         frame.set_pts(Some(index));
         encoder.send_frame(RawFrame::Video(RawVideoFrame::from(frame)))?;
         while let Some(packet) = encoder.encoder_receive_packet()? {
+            assert_eq!(packet.packet().duration(), 66_666);
             timestamps.push(packet.packet().pts().unwrap());
         }
     }
     encoder.send_eof()?;
     while let Some(packet) = encoder.encoder_receive_packet()? {
+        assert_eq!(packet.packet().duration(), 66_666);
         timestamps.push(packet.packet().pts().unwrap());
     }
     assert_eq!(timestamps.len(), 15);
@@ -707,6 +709,41 @@ fn test_hardware_encoder_fallback_resets_stale_scaler_target_format() -> anyhow:
     assert_eq!(
         post_fallback_packets, 4,
         "frames 1..5 must convert to YUV420P and encode cleanly after downgrade"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_scaler_reuses_writable_destination_frame() -> anyhow::Result<()> {
+    use ffmpeg_next::format::Pixel;
+    crate::init()?;
+    let stream = rawvideo_stream(Pixel::BGR24);
+    let mut encoder = Encoder::new(
+        &stream,
+        Settings {
+            width: 64,
+            height: 48,
+            pixel_format: Pixel::YUV420P,
+            codec: Some("libx264".into()),
+            ..Settings::default()
+        },
+        None,
+    )?;
+    encoder.inner = open_rawvideo_encoder(Pixel::YUV420P, 64, 48)?;
+    encoder.is_hw = false;
+
+    encoder.send_frame(solid_bgr24_frame(64, 48, 0))?;
+    while encoder.encoder_receive_packet()?.is_some() {}
+    // SAFETY: reading raw AVFrame plane pointer for identity check.
+    let first_ptr = unsafe { (*encoder.scaler_frame.as_ref().unwrap().as_ptr()).data[0] };
+    assert!(!first_ptr.is_null());
+
+    encoder.send_frame(solid_bgr24_frame(64, 48, 1))?;
+    while encoder.encoder_receive_packet()?.is_some() {}
+    let second_ptr = unsafe { (*encoder.scaler_frame.as_ref().unwrap().as_ptr()).data[0] };
+    assert_eq!(
+        first_ptr, second_ptr,
+        "writable scaler target frame must be reused without reallocating"
     );
     Ok(())
 }

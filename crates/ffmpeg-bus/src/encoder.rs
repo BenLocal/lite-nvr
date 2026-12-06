@@ -497,6 +497,7 @@ pub struct Encoder {
     interleaved: bool,
     frame_index: i64,
     scaler: Option<Scaler>,
+    scaler_frame: Option<ffmpeg_next::frame::Video>,
     video_fps: Option<u32>,
     next_video_pts: Option<i64>,
     /// Input (format, width, height) the current `scaler` was built for.
@@ -667,6 +668,7 @@ impl Encoder {
             interleaved: false,
             frame_index: 0,
             scaler: None,
+            scaler_frame: None,
             video_fps: settings.fps,
             next_video_pts: None,
             scaler_input: None,
@@ -781,6 +783,7 @@ impl Encoder {
             interleaved: false,
             frame_index: 0,
             scaler: None,
+            scaler_frame: None,
             video_fps: None,
             next_video_pts: None,
             scaler_input: None,
@@ -817,6 +820,7 @@ impl Encoder {
             let input_key = (f.format(), f.width(), f.height());
             if self.scaler_input != Some(input_key) {
                 self.scaler = None;
+                self.scaler_frame = None;
                 self.scaler_input = Some(input_key);
             }
             if self.scaler.is_none() {
@@ -831,11 +835,26 @@ impl Encoder {
                 )?));
             }
 
-            let mut converted = ffmpeg_next::frame::Video::empty();
-            self.scaler.as_mut().unwrap().run(f, &mut converted)?;
-            // Copy over PTS from old frame.
-            converted.set_pts(f.pts());
-            Ok(RawFrame::Video(converted.into()))
+            let reusable = self.scaler_frame.as_mut().is_some_and(|dst| {
+                dst.format() == ef
+                    && dst.width() == ew
+                    && dst.height() == eh
+                    // SAFETY: `dst` is a valid Video AVFrame; checks buffer refcount == 1.
+                    && unsafe { ffmpeg_next::ffi::av_frame_is_writable(dst.as_mut_ptr()) != 0 }
+            });
+            if !reusable {
+                self.scaler_frame = Some(ffmpeg_next::frame::Video::empty());
+            }
+            let dst = self.scaler_frame.as_mut().unwrap();
+            self.scaler.as_mut().unwrap().run(f, dst)?;
+            dst.set_pts(f.pts());
+            let mut out = ffmpeg_next::frame::Video::empty();
+            // SAFETY: `dst` is a valid allocated AVFrame; `av_frame_ref` increments
+            // its buffer refcounts without copying pixels so `dst` can be reused
+            // once the encoder releases `out`.
+            let ret = unsafe { ffmpeg_next::ffi::av_frame_ref(out.as_mut_ptr(), dst.as_ptr()) };
+            anyhow::ensure!(ret >= 0, "av_frame_ref failed: {ret}");
+            Ok(RawFrame::Video(out.into()))
         } else {
             Ok(RawFrame::Video(vf.clone()))
         }
@@ -966,6 +985,7 @@ impl Encoder {
                     self.is_hw = false;
                     self.codec_name = candidate.name;
                     self.scaler = None;
+                    self.scaler_frame = None;
                     self.scaler_input = None;
                     return Ok(());
                 }
@@ -1049,7 +1069,11 @@ impl Encoder {
         if let Some(ref mut p) = pkt {
             match &self.inner {
                 EncoderType::Video(_) => {
-                    let rate = self.stream.rate();
+                    let rate = self
+                        .video_fps
+                        .filter(|&fps| fps > 0)
+                        .map(|fps| Rational(fps as i32, 1))
+                        .unwrap_or_else(|| self.stream.rate());
                     if rate.0 > 0 {
                         let duration = 1_000_000i64 * rate.1 as i64 / rate.0 as i64;
                         p.set_duration(duration)?;

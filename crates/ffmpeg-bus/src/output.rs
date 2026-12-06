@@ -362,6 +362,11 @@ pub struct AvOutputStreamWriter {
 }
 
 impl AvOutputStreamWriter {
+    #[cfg(test)]
+    pub(crate) fn inner_mut(&mut self) -> &mut Output {
+        &mut self.inner
+    }
+
     /// The reader half has been dropped: nobody consumes the muxed bytes.
     pub fn is_closed(&self) -> bool {
         self.context.buffer.is_closed()
@@ -543,6 +548,12 @@ impl AvOutputStream {
     }
 }
 
+impl Drop for AvOutputStream {
+    fn drop(&mut self) {
+        output_raw_packetized_buf_end(&mut self.inner);
+    }
+}
+
 /// Reads video width/height from codec parameters (not exposed by ffmpeg-next).
 fn video_size_from_parameters(params: &ffmpeg_next::codec::Parameters) -> (u32, u32) {
     unsafe {
@@ -680,6 +691,9 @@ pub fn output_raw_packetized_buf_start(
 pub fn output_raw_packetized_buf_end(output: &mut Output) {
     unsafe {
         let output_pb = (*output.as_mut_ptr()).pb;
+        if output_pb.is_null() {
+            return;
+        }
 
         // One last flush (might incur write, most likely won't).
         avio_flush(output_pb);
@@ -688,7 +702,9 @@ pub fn output_raw_packetized_buf_end(output: &mut Output) {
         // freed by it.
 
         // We do need to free the buffer itself though (we allocatd it manually earlier).
-        av_free((*output_pb).buffer as *mut std::ffi::c_void);
+        if !(*output_pb).buffer.is_null() {
+            av_free((*output_pb).buffer as *mut std::ffi::c_void);
+        }
         // And deallocate the entire IO context.
         av_free(output_pb as *mut std::ffi::c_void);
 
