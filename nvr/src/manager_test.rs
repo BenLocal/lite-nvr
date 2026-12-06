@@ -283,3 +283,27 @@ fn capture_devices_retry_sooner_than_network_cameras() {
     assert_eq!(max_backoff(&capture), std::time::Duration::from_secs(5));
     assert_eq!(max_backoff(&network), std::time::Duration::from_secs(60));
 }
+
+#[tokio::test]
+async fn finished_pipe_entry_is_excluded_from_device_pipes_and_status() {
+    let id = "finished-pipe-regression";
+    let config = PipeConfig {
+        input: InputConfig::File {
+            path: "/nonexistent/file.mp4".to_string(),
+        },
+        outputs: vec![],
+    };
+    add_pipe(id, config).await.unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while status(id).await.is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("finished pipe remained active in status()");
+
+    assert!(!device_pipes().await.contains_key(id));
+    assert!(get_pipe(id).await.is_none());
+    remove_pipe(id).await.unwrap();
+}

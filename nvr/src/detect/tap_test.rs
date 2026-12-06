@@ -173,3 +173,73 @@ async fn cancelled_tap_does_not_evict_its_replacement() {
     assert!(hub.is_running("cam1"), "replacement tap was evicted");
     assert!(!replacement.is_cancelled());
 }
+
+#[tokio::test]
+async fn cancelled_tap_during_inference_does_not_store_stale_result() {
+    struct BlockingDetector {
+        started: Arc<tokio::sync::Notify>,
+        gate: Arc<std::sync::Condvar>,
+        done: Arc<std::sync::Mutex<bool>>,
+    }
+    impl Detector for BlockingDetector {
+        fn name(&self) -> &str {
+            "blocking"
+        }
+        fn detect(&self, _rgb: &[u8], _w: u32, _h: u32) -> anyhow::Result<Vec<Detection>> {
+            self.started.notify_one();
+            let mut done = self.done.lock().unwrap();
+            while !*done {
+                done = self.gate.wait(done).unwrap();
+            }
+            Ok(vec![det(0.95)])
+        }
+    }
+
+    let hub = leaked_hub();
+    let (tx, rx) = tokio::sync::broadcast::channel(4);
+    let cancel = CancellationToken::new();
+    let epoch = hub.register("cam1", cancel.clone()).expect("register");
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(std::sync::Condvar::new());
+    let done = Arc::new(std::sync::Mutex::new(false));
+    let detector: Arc<dyn Detector> = Arc::new(BlockingDetector {
+        started: started.clone(),
+        gate: gate.clone(),
+        done: done.clone(),
+    });
+
+    let task = tokio::spawn(run(
+        "cam1".to_string(),
+        vec![detector],
+        rx,
+        0,
+        hub,
+        epoch,
+        cancel.clone(),
+        0.0,
+    ));
+
+    let mut frame = ffmpeg_next::frame::Video::new(ffmpeg_next::format::Pixel::RGB24, 2, 2);
+    frame.data_mut(0).fill(0);
+    let raw = ffmpeg_bus::frame::RawFrame::Video(ffmpeg_bus::frame::RawVideoFrame::from(frame));
+    assert!(tx.send(RawFrameCmd::Data(raw)).is_ok());
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+        .await
+        .expect("detector never started");
+
+    // Cancel while inference is in flight, then release the blocking detector.
+    cancel.cancel();
+    *done.lock().unwrap() = true;
+    gate.notify_all();
+    tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("tap did not exit after cancel")
+        .unwrap();
+
+    assert!(
+        hub.latest("cam1").is_none(),
+        "stale inference result must not be stored after cancellation"
+    );
+}

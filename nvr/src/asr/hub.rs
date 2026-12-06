@@ -83,7 +83,10 @@ impl AsrHub {
         if let Some(m) = guard.as_ref() {
             return Ok(m.clone());
         }
-        let m = AsrModels::load(self.config.clone())?;
+        let config = self.config.clone();
+        let m = tokio::task::spawn_blocking(move || AsrModels::load(config))
+            .await
+            .map_err(|e| anyhow::anyhow!("asr model load task failed: {e}"))??;
         *guard = Some(m.clone());
         Ok(m)
     }

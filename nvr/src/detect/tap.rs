@@ -127,10 +127,15 @@ pub async fn run(
                         continue;
                     }
                 };
-                let models = filter_min_confidence(
-                    fanout(&detectors, Arc::new(rgb), w, h).await,
-                    min_confidence,
-                );
+                let results = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    r = fanout(&detectors, Arc::new(rgb), w, h) => r,
+                };
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let models = filter_min_confidence(results, min_confidence);
                 hub.store(
                     &pipe,
                     FrameResult {

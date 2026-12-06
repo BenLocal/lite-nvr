@@ -63,3 +63,30 @@ async fn deletion_endpoints_keep_failed_files_and_remove_successful_rows() {
         tokio::fs::remove_dir(&dir).await.unwrap();
     }
 }
+
+#[test]
+fn playlist_token_suffix_echoes_only_matching_authenticated_token() {
+    let auth = crate::auth::AuthUser {
+        username: "admin".into(),
+        token: "valid-token-123".into(),
+    };
+    let matching = PlaylistTokenQuery {
+        token: Some("valid-token-123".into()),
+    };
+    assert_eq!(matching.uri_suffix(Some(&auth)), "?token=valid-token-123");
+
+    let injected = PlaylistTokenQuery {
+        token: Some("evil\n#EXT-X-KEY:METHOD=AES-128".into()),
+    };
+    assert_eq!(injected.uri_suffix(Some(&auth)), "");
+    assert_eq!(matching.uri_suffix(None), "");
+
+    let control_auth = crate::auth::AuthUser {
+        username: "admin".into(),
+        token: "bad\ntoken".into(),
+    };
+    let control_query = PlaylistTokenQuery {
+        token: Some("bad\ntoken".into()),
+    };
+    assert_eq!(control_query.uri_suffix(Some(&control_auth)), "");
+}

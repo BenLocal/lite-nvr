@@ -377,9 +377,11 @@ fn parse_range_header(range: &str, content_len: usize) -> Result<(usize, usize),
 
 /// Optional `?token=` on playlist requests. Header-less players (Safari
 /// native HLS, and hls.js segment fetches) authenticate via this query param,
-/// so the m3u8 bodies we emit must carry it through to the segment URIs. By
-/// the time these handlers run the token has already passed the auth
-/// middleware, so it is a known-good stored token, safe to echo.
+/// so the m3u8 bodies we emit must carry it through to the segment URIs.
+/// Only echo when the query token matches the authenticated `AuthUser` token
+/// and contains no whitespace or control characters (preventing injection when
+/// a request authenticates via `Authorization: Bearer` while passing a bogus
+/// `?token=`).
 #[derive(Deserialize)]
 struct PlaylistTokenQuery {
     token: Option<String>,
@@ -387,18 +389,30 @@ struct PlaylistTokenQuery {
 
 impl PlaylistTokenQuery {
     /// `?token=...` suffix for generated segment URIs, or empty.
-    fn uri_suffix(&self) -> String {
-        self.token
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .map(|t| format!("?token={}", t))
-            .unwrap_or_default()
+    fn uri_suffix(&self, auth: Option<&crate::auth::AuthUser>) -> String {
+        let Some(auth) = auth else {
+            return String::new();
+        };
+        let Some(query_token) = self.token.as_deref() else {
+            return String::new();
+        };
+        if auth.token.is_empty()
+            || query_token != auth.token
+            || auth
+                .token
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return String::new();
+        }
+        format!("?token={}", auth.token)
     }
 }
 
 async fn segment_playlist(
     Path(id): Path<String>,
     Query(query): Query<PlaylistTokenQuery>,
+    auth: Option<axum::Extension<crate::auth::AuthUser>>,
 ) -> ApiResult<Response> {
     let conn = app_db_conn()?;
     let segment = nvr_db::record_segment::get(&id, &conn)
@@ -415,6 +429,7 @@ async fn segment_playlist(
     // boundaries for it to stutter on. Byte-level seeking is still available
     // because /api/playback/segment/{id} honors Range requests.
     let target_duration = (segment.duration.ceil() as i32).max(1);
+    let token_suffix = query.uri_suffix(auth.as_ref().map(|axum::Extension(u)| u));
     let lines = [
         "#EXTM3U".to_string(),
         "#EXT-X-VERSION:3".to_string(),
@@ -422,7 +437,7 @@ async fn segment_playlist(
         "#EXT-X-MEDIA-SEQUENCE:0".to_string(),
         "#EXT-X-PLAYLIST-TYPE:VOD".to_string(),
         format!("#EXTINF:{:.3},", segment.duration),
-        format!("/api/playback/segment/{}{}", segment.id, query.uri_suffix()),
+        format!("/api/playback/segment/{}{}", segment.id, token_suffix),
         "#EXT-X-ENDLIST".to_string(),
     ];
     let body = lines.join("\n");
@@ -442,6 +457,7 @@ async fn segment_playlist(
 async fn playback_playlist(
     Path(device_id): Path<String>,
     Query(query): Query<PlaylistTokenQuery>,
+    auth: Option<axum::Extension<crate::auth::AuthUser>>,
 ) -> ApiResult<Response> {
     let conn = app_db_conn()?;
     let device = nvr_db::device::get(&device_id, &conn)
@@ -508,7 +524,7 @@ async fn playback_playlist(
         lines.push(format!(
             "/api/playback/segment/{}{}",
             record.id,
-            query.uri_suffix()
+            query.uri_suffix(auth.as_ref().map(|axum::Extension(u)| u))
         ));
     }
     lines.push("#EXT-X-ENDLIST".to_string());

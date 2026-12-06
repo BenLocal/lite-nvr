@@ -105,6 +105,15 @@ impl Entry {
             Entry::Worker { .. } | Entry::Task { .. } => true,
         }
     }
+
+    fn is_finished(&self) -> bool {
+        match self {
+            Entry::Pipe { handle, .. }
+            | Entry::ReconnectingPipe { handle, .. }
+            | Entry::Task { handle, .. } => handle.is_finished(),
+            Entry::Worker { handle, .. } => handle.is_finished(),
+        }
+    }
 }
 
 static PIPE_MANAGER: LazyLock<RwLock<HashMap<String, Entry>>> =
@@ -290,8 +299,13 @@ fn spawn_reconnecting_device(
             {
                 Ok(outputs) => outputs,
                 Err(e) => {
-                    log::warn!("program output {}: {e:#}", device.id);
-                    break;
+                    log::warn!("program output {}: {e:#}; retry in {backoff:?}", device.id);
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = tokio::time::sleep(backoff) => {}
+                    }
+                    backoff = (backoff * 2).min(max_backoff);
+                    continue;
                 }
             };
             if matches!(input, InputConfig::Device { .. }) {
@@ -485,9 +499,14 @@ pub(crate) async fn shutdown() {
 }
 
 /// Running status for any entry: `Some(true/false)` for a pipe (false = not yet
-/// started), `Some(true)` for a worker, `None` if absent.
+/// started), `Some(true)` for a worker, `None` if absent or already finished.
 pub(crate) async fn status(id: &str) -> Option<bool> {
-    PIPE_MANAGER.read().await.get(id).map(|e| e.is_started())
+    PIPE_MANAGER
+        .read()
+        .await
+        .get(id)
+        .filter(|e| !e.is_finished())
+        .map(|e| e.is_started())
 }
 
 /// Clone current session handles under one registry lock; callers query them
@@ -497,6 +516,7 @@ pub(crate) async fn device_pipes() -> HashMap<String, Option<Arc<Pipe>>> {
         .read()
         .await
         .iter()
+        .filter(|(_, entry)| !entry.is_finished())
         .map(|(id, entry)| {
             let pipe = match entry {
                 Entry::Pipe { pipe, .. } => Some(Arc::clone(pipe)),
@@ -517,13 +537,18 @@ pub(crate) async fn list_pipe_ids() -> Vec<String> {
 /// Fetch a shared handle to the `Pipe` for `id`, if one is registered. Native
 /// worker entries have no `Pipe`, so they return `None`.
 pub(crate) async fn get_pipe(id: &str) -> Option<Arc<Pipe>> {
-    PIPE_MANAGER.read().await.get(id).and_then(|e| match e {
-        Entry::Pipe { pipe, .. } => Some(pipe.clone()),
-        Entry::ReconnectingPipe { pipe, .. } => {
-            pipe.read().expect("network pipe lock poisoned").clone()
-        }
-        Entry::Worker { .. } | Entry::Task { .. } => None,
-    })
+    PIPE_MANAGER
+        .read()
+        .await
+        .get(id)
+        .filter(|e| !e.is_finished())
+        .and_then(|e| match e {
+            Entry::Pipe { pipe, .. } => Some(pipe.clone()),
+            Entry::ReconnectingPipe { pipe, .. } => {
+                pipe.read().expect("network pipe lock poisoned").clone()
+            }
+            Entry::Worker { .. } | Entry::Task { .. } => None,
+        })
 }
 
 #[cfg(test)]
