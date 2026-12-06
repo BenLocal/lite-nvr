@@ -539,6 +539,73 @@ async fn test_failed_input_open_ends_pipe_without_cancel() {
 }
 
 #[tokio::test]
+async fn prop_demuxed_sink_rejection_count_matches_failed_outputs() {
+    use ffmpeg_bus::bus::{OutputAvType, VideoRawFrameStream};
+    use ffmpeg_bus::stream::AvStream;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    ffmpeg_bus::init().unwrap();
+
+    struct CountingSink {
+        rejected: AtomicUsize,
+    }
+
+    impl crate::DemuxedSink for CountingSink {
+        fn start(
+            &self,
+            _av: AvStream,
+            _stream: VideoRawFrameStream,
+        ) -> tokio::task::JoinHandle<()> {
+            tokio::spawn(async {})
+        }
+
+        fn on_rejected(&self) {
+            self.rejected.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    for count in 1..=4usize {
+        let sinks: Vec<Arc<CountingSink>> = (0..count)
+            .map(|_| {
+                Arc::new(CountingSink {
+                    rejected: AtomicUsize::new(0),
+                })
+            })
+            .collect();
+        let outputs: Vec<OutputConfig> = sinks
+            .iter()
+            .map(|s| {
+                OutputConfig::new(
+                    OutputDest::Demuxed {
+                        sink: Arc::clone(s) as Arc<dyn crate::DemuxedSink>,
+                    },
+                    None,
+                )
+                .with_av_type(OutputAvType::Audio)
+            })
+            .collect();
+        let pipe = Pipe::new(PipeConfig {
+            input: InputConfig::Device {
+                display: "testsrc=size=64x64:rate=10:duration=0.2".to_string(),
+                format: "lavfi".to_string(),
+            },
+            outputs,
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3), pipe.start(None))
+            .await
+            .expect("pipe with all rejected outputs must unwind without hanging");
+        for (idx, sink) in sinks.iter().enumerate() {
+            assert_eq!(
+                sink.rejected.load(Ordering::SeqCst),
+                1,
+                "count={count}, sink={idx} should be notified once on rejection"
+            );
+        }
+        assert!(!pipe.is_started());
+    }
+}
+
+#[tokio::test]
 async fn test_cancel_interrupts_input_probe() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

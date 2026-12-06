@@ -103,3 +103,64 @@ fn test_runtime_failed_hw_codec_is_skipped() {
     let enc = video_encoder_candidates(Some("hevc"));
     assert!(!enc.iter().any(|c| c.name == "hevc_vaapi"));
 }
+
+#[test]
+fn prop_encoder_and_decoder_candidates_are_deduped_and_always_have_sw_fallback() {
+    use std::collections::HashSet;
+
+    let enc_requests = [
+        None,
+        Some("h264"),
+        Some("avc"),
+        Some("libx264"),
+        Some("hevc"),
+        Some("h265"),
+        Some("libx265"),
+        Some("h264_videotoolbox"),
+        Some("h264_nvenc"),
+        Some("h264_qsv"),
+        Some("h264_vaapi"),
+        Some("hevc_videotoolbox"),
+        Some("hevc_nvenc"),
+        Some("hevc_qsv"),
+        Some("hevc_vaapi"),
+    ];
+    for req in enc_requests {
+        let candidates = video_encoder_candidates(req);
+        let names: HashSet<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names.len(),
+            candidates.len(),
+            "duplicate encoder candidate for {req:?}"
+        );
+        assert!(
+            candidates.iter().any(|c| !c.is_hw),
+            "missing software fallback for {req:?}"
+        );
+    }
+
+    let pixels = [
+        Pixel::YUV420P,
+        Pixel::YUVJ420P,
+        Pixel::NV12,
+        Pixel::YUV422P,
+        Pixel::YUV444P,
+        Pixel::RGB24,
+        Pixel::None,
+    ];
+    for codec in [Id::H264, Id::HEVC] {
+        for px in pixels {
+            let candidates = video_decoder_candidates(codec, px);
+            let names: HashSet<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(
+                names.len(),
+                candidates.len(),
+                "duplicate decoder candidate for {codec:?}/{px:?}"
+            );
+            assert!(
+                candidates.iter().any(|c| !c.is_hw),
+                "missing software fallback for {codec:?}/{px:?}"
+            );
+        }
+    }
+}

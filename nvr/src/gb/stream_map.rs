@@ -130,4 +130,69 @@ mod tests {
         ids.sort();
         assert_eq!(ids, vec!["cam1".to_string(), "cam2".to_string()]);
     }
+
+    #[test]
+    fn prop_stream_map_matches_oracle() {
+        use gb28181::Transport;
+        const STREAMS: [&str; 5] = ["s0", "s1", "s2", "s3", "s4"];
+        const TRANSPORTS: [Transport; 3] =
+            [Transport::Udp, Transport::TcpPassive, Transport::TcpActive];
+
+        for seed in 0..300u64 {
+            let mut rng = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut next = || {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng
+            };
+
+            let map = StreamMap::new();
+            let mut oracle: HashMap<&'static str, Mapping> = HashMap::new();
+
+            for _ in 0..50 {
+                let sid = STREAMS[(next() as usize) % STREAMS.len()];
+                let tr = TRANSPORTS[(next() as usize) % TRANSPORTS.len()];
+                match next() % 4 {
+                    0 => {
+                        let dev = format!("dev-{}", next() % 10);
+                        let ch = format!("ch-{}", next() % 10);
+                        map.register(sid, &dev, &ch, tr);
+                        oracle.insert(
+                            sid,
+                            Mapping {
+                                device_id: dev,
+                                channel_id: ch,
+                                transport: tr,
+                            },
+                        );
+                    }
+                    1 => {
+                        assert_eq!(map.unregister(sid), oracle.remove(sid));
+                    }
+                    2 => {
+                        let expected = if let Some(entry) = oracle.get_mut(sid) {
+                            entry.transport = tr;
+                            true
+                        } else {
+                            false
+                        };
+                        assert_eq!(map.set_transport(sid, tr), expected);
+                    }
+                    _ => {
+                        assert_eq!(map.get(sid).as_ref(), oracle.get(sid));
+                    }
+                }
+            }
+
+            let mut actual = map.list();
+            actual.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut expected: Vec<(String, Mapping)> = oracle
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            expected.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(actual, expected);
+        }
+    }
 }

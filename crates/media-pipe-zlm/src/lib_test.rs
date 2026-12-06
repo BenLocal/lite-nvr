@@ -201,3 +201,117 @@ fn test_video_payload_avcc_keyframe_gets_parameter_sets() {
         "non-key: no sets"
     );
 }
+
+#[test]
+fn prop_coord_state_machine_single_fire_and_immutability() {
+    use super::CoordState;
+
+    for seed in 0..500u64 {
+        let mut rng = seed.wrapping_add(0x517c_c1b7_2722_0a95);
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let initial_expected = 1 + (next() as usize % 6);
+        let mut state = CoordState {
+            expected: initial_expected,
+            registered: 0,
+            completed: false,
+        };
+        let mut finalize_count = 0usize;
+        let mut completed_registered = None;
+
+        for _ in 0..40 {
+            let fired = match next() % 4 {
+                0 | 1 => {
+                    let was_completed = state.completed;
+                    let prev_reg = state.registered;
+                    let (accepted, fin) = state.register_one();
+                    assert_eq!(accepted, !was_completed);
+                    if was_completed {
+                        assert_eq!(
+                            state.registered, prev_reg,
+                            "seed {seed}: mutated after complete"
+                        );
+                    } else {
+                        assert_eq!(state.registered, prev_reg + 1);
+                    }
+                    fin
+                }
+                2 => state.reject_one(),
+                _ => state.timeout(),
+            };
+            if fired {
+                finalize_count += 1;
+                assert!(state.registered > 0, "seed {seed}: finalized with 0 tracks");
+                assert!(state.completed);
+                completed_registered = Some(state.registered);
+            }
+            if let Some(reg_at_done) = completed_registered {
+                assert_eq!(state.registered, reg_at_done);
+            }
+            assert!(finalize_count <= 1, "seed {seed}: double init_complete");
+        }
+    }
+}
+
+#[test]
+fn prop_video_payload_into_matches_reference_and_reuses_scratch() {
+    use super::{video_payload, video_payload_into};
+
+    let mut scratch = Vec::with_capacity(4096);
+    let max_cap = scratch.capacity();
+
+    for seed in 0..300u64 {
+        let mut rng = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let avcc = next() % 2 == 0;
+        let is_key = next() % 2 == 0;
+        let has_sets = next() % 2 == 0;
+        let sets: Vec<u8> = if has_sets {
+            let n = 4 + (next() as usize % 24);
+            (0..n)
+                .map(|i| (next() as u8).wrapping_add(i as u8))
+                .collect()
+        } else {
+            vec![]
+        };
+
+        let mut payload = Vec::new();
+        if avcc {
+            let nal_count = 1 + (next() as usize % 5);
+            for _ in 0..nal_count {
+                let len = 1 + (next() as usize % 64);
+                payload.extend_from_slice(&(len as u32).to_be_bytes());
+                for _ in 0..len {
+                    payload.push(next() as u8);
+                }
+            }
+        } else {
+            payload.extend_from_slice(&[0, 0, 0, 1]);
+            let len = 4 + (next() as usize % 128);
+            for _ in 0..len {
+                payload.push(next() as u8);
+            }
+        }
+
+        let sets_opt = has_sets.then_some(sets.as_slice());
+        let expected = video_payload(&payload, is_key, avcc, sets_opt);
+        let got = video_payload_into(&payload, is_key, avcc, sets_opt, &mut scratch);
+        assert_eq!(got, expected.as_ref(), "seed {seed}");
+        assert_eq!(
+            scratch.capacity(),
+            max_cap,
+            "seed {seed}: scratch buffer grew unexpectedly"
+        );
+    }
+}

@@ -298,4 +298,56 @@ m=video 40000 RTP/AVP 96\r\ny=0200000001\r\n";
         assert!(ans.contains("s=Playback\r\n"));
         assert!(ans.contains("t=1704067200 1704070800\r\n"));
     }
+
+    #[test]
+    fn prop_sdp_offer_answer_roundtrip() {
+        let transports = [Transport::Udp, Transport::TcpPassive, Transport::TcpActive];
+        for seed in 0..200u64 {
+            let mut rng = seed.wrapping_add(0x517c_c1b7_2722_0a95);
+            let mut next = || {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng
+            };
+
+            let ip = format!(
+                "{}.{}.{}.{}",
+                10 + (next() % 200),
+                next() % 255,
+                next() % 255,
+                1 + (next() % 254)
+            );
+            let port = (1024 + (next() % 50_000)) as u16;
+            let ssrc = format!("{:010}", next() % 9_999_999_999);
+            let transport = transports[(next() as usize) % transports.len()];
+            let offer = build_play_offer(
+                "34020000002000000001",
+                &ip,
+                port,
+                &ssrc,
+                transport,
+                &StreamType::Play,
+            );
+            let parsed_offer = parse_offer(&offer).expect("valid offer");
+            assert_eq!(parsed_offer.transport, transport);
+            assert_eq!(parsed_offer.ssrc.as_deref(), Some(ssrc.as_str()));
+
+            let ans = build_answer(
+                "34020000001320000001",
+                &ip,
+                port + 2,
+                &ssrc,
+                transport,
+                &parsed_offer.session,
+                (parsed_offer.start, parsed_offer.stop),
+            );
+            let parsed_ans = parse_answer(&ans).expect("valid answer");
+            assert_eq!(
+                parsed_ans.media_addr,
+                format!("{ip}:{}", port + 2).parse().unwrap()
+            );
+            assert_eq!(parsed_ans.ssrc.as_deref(), Some(ssrc.as_str()));
+        }
+    }
 }

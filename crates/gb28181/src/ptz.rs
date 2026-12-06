@@ -253,4 +253,64 @@ mod tests {
         };
         assert!(zoom.is_motion());
     }
+
+    #[test]
+    fn prop_ptz_checksum_and_format_invariants() {
+        for seed in 0..600u64 {
+            let mut rng = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut next = || {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng
+            };
+
+            let addr = next() as u8;
+            let cmd = match next() % 4 {
+                0 => PtzCommand::Move {
+                    up: (next() & 1) != 0,
+                    down: (next() & 2) != 0,
+                    left: (next() & 4) != 0,
+                    right: (next() & 8) != 0,
+                    zoom_in: (next() & 16) != 0,
+                    zoom_out: (next() & 32) != 0,
+                    pan_speed: next() as u8,
+                    tilt_speed: next() as u8,
+                    zoom_speed: (next() as u8) & 0x0f,
+                },
+                1 => PtzCommand::PresetSet((1 + (next() % 255)) as u8),
+                2 => PtzCommand::PresetCall((1 + (next() % 255)) as u8),
+                _ => PtzCommand::PresetDelete((1 + (next() % 255)) as u8),
+            };
+            let hex = encode_ptz_cmd(&cmd, addr);
+            assert_eq!(hex.len(), 16);
+            assert!(
+                hex.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase())
+            );
+            assert!(hex.starts_with("A50F"));
+            let bytes: Vec<u8> = (0..8)
+                .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+                .collect();
+            let sum: u8 = bytes[0..7].iter().copied().fold(0u8, u8::wrapping_add);
+            assert_eq!(bytes[7], sum, "seed {seed}: checksum mismatch");
+            if let PtzCommand::Move {
+                up,
+                down,
+                left,
+                right,
+                zoom_in,
+                zoom_out,
+                ..
+            } = cmd
+            {
+                assert_eq!(
+                    cmd.is_motion(),
+                    up || down || left || right || zoom_in || zoom_out
+                );
+            } else {
+                assert!(!cmd.is_motion());
+            }
+        }
+    }
 }
