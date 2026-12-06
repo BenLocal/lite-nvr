@@ -164,20 +164,6 @@ impl OutputConfig {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn new_with_id(id: &str, dest: OutputDest, encode: Option<EncodeConfig>) -> Self {
-        Self {
-            id: Some(id.to_string()),
-            dest,
-            encode,
-            av_type: OutputAvType::Video,
-            include_audio: false,
-            audio_encode: None,
-            external_audio: None,
-            use_global_audio: true,
-        }
-    }
-
     pub fn with_av_type(mut self, av_type: OutputAvType) -> Self {
         self.av_type = av_type;
         self

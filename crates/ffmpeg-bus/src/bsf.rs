@@ -122,16 +122,29 @@ impl AvccToAnnexB {
     }
 }
 
+/// Appends AVCC (4-byte length + NAL) converted to Annex B (start code + NAL) into `out`.
+pub fn write_avcc_to_annexb(avcc: &[u8], out: &mut Vec<u8>) {
+    out.reserve(avcc.len());
+    let mut i = 0;
+    while i + 4 <= avcc.len() {
+        let len = u32::from_be_bytes([avcc[i], avcc[i + 1], avcc[i + 2], avcc[i + 3]]) as usize;
+        i += 4;
+        if len == 0 || i + len > avcc.len() {
+            break;
+        }
+        out.extend_from_slice(START_CODE);
+        out.extend_from_slice(&avcc[i..i + len]);
+        i += len;
+    }
+}
+
 /// Converts AVCC (4-byte length + NAL) to Annex B (start code + NAL).
 /// Public for use by pipe when forwarding to ZLMediaKit.
 pub fn convert_avcc_to_annexb(avcc: &[u8]) -> Bytes {
-    let mut out = BytesMut::new();
+    let mut out = BytesMut::with_capacity(avcc.len());
     let mut i = 0;
     while i + 4 <= avcc.len() {
-        let len = (u32::from(avcc[i]) << 24
-            | u32::from(avcc[i + 1]) << 16
-            | u32::from(avcc[i + 2]) << 8
-            | u32::from(avcc[i + 3])) as usize;
+        let len = u32::from_be_bytes([avcc[i], avcc[i + 1], avcc[i + 2], avcc[i + 3]]) as usize;
         i += 4;
         if len == 0 || i + len > avcc.len() {
             break;

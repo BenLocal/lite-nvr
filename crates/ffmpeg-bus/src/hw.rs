@@ -114,36 +114,12 @@ pub fn video_encoder_candidates(requested: Option<&str>) -> Vec<CodecCandidate> 
             out.push(CodecCandidate::hw("mjpeg_rkmpp"));
             out.push(CodecCandidate::sw("mjpeg"));
         }
-        "h264_videotoolbox" => {
-            out.push(CodecCandidate::hw("h264_videotoolbox"));
+        "h264_videotoolbox" | "h264_nvenc" | "h264_qsv" | "h264_vaapi" => {
+            out.push(CodecCandidate::hw(req));
             out.extend(h264_sw_candidates());
         }
-        "h264_nvenc" => {
-            out.push(CodecCandidate::hw("h264_nvenc"));
-            out.extend(h264_sw_candidates());
-        }
-        "h264_qsv" => {
-            out.push(CodecCandidate::hw("h264_qsv"));
-            out.extend(h264_sw_candidates());
-        }
-        "h264_vaapi" => {
-            out.push(CodecCandidate::hw("h264_vaapi"));
-            out.extend(h264_sw_candidates());
-        }
-        "hevc_videotoolbox" => {
-            out.push(CodecCandidate::hw("hevc_videotoolbox"));
-            out.extend(hevc_sw_candidates());
-        }
-        "hevc_nvenc" => {
-            out.push(CodecCandidate::hw("hevc_nvenc"));
-            out.extend(hevc_sw_candidates());
-        }
-        "hevc_qsv" => {
-            out.push(CodecCandidate::hw("hevc_qsv"));
-            out.extend(hevc_sw_candidates());
-        }
-        "hevc_vaapi" => {
-            out.push(CodecCandidate::hw("hevc_vaapi"));
+        "hevc_videotoolbox" | "hevc_nvenc" | "hevc_qsv" | "hevc_vaapi" => {
+            out.push(CodecCandidate::hw(req));
             out.extend(hevc_sw_candidates());
         }
         other => out.push(CodecCandidate::sw(other)),

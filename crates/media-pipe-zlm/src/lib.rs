@@ -106,6 +106,42 @@ struct CoordState {
     completed: bool,
 }
 
+impl CoordState {
+    fn should_finalize(&self) -> bool {
+        !self.completed && self.registered > 0 && self.registered >= self.expected
+    }
+
+    fn mark_finalized(&mut self) -> bool {
+        if self.should_finalize() {
+            self.completed = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn register_one(&mut self) -> (bool, bool) {
+        if self.completed {
+            return (false, false);
+        }
+        self.registered += 1;
+        (true, self.mark_finalized())
+    }
+
+    fn reject_one(&mut self) -> bool {
+        self.expected = self.expected.saturating_sub(1);
+        self.mark_finalized()
+    }
+
+    fn timeout(&mut self) -> bool {
+        if self.completed {
+            return false;
+        }
+        self.expected = self.registered;
+        self.mark_finalized()
+    }
+}
+
 /// Batches `init_track` calls across multiple ZLM forwarders (e.g. video +
 /// audio) and triggers `init_complete` once all expected tracks have registered.
 /// Frame forwarders await this barrier before pushing any frame so ZLM has the
@@ -131,14 +167,6 @@ impl ZlmTrackCoordinator {
         })
     }
 
-    fn try_finalize(&self, state: &mut CoordState) {
-        if !state.completed && state.registered > 0 && state.registered >= state.expected {
-            self.media.init_complete();
-            let _ = self.completed_tx.send(true);
-            state.completed = true;
-        }
-    }
-
     /// Register `track` synchronously and return a watcher for the
     /// `init_complete` signal. `Track` is non-`Send`, so it's consumed entirely
     /// in this sync function, never crossing an await point.
@@ -149,8 +177,11 @@ impl ZlmTrackCoordinator {
             return None;
         }
         self.media.init_track(&track);
-        state.registered += 1;
-        self.try_finalize(&mut state);
+        let (_, finalize) = state.register_one();
+        if finalize {
+            self.media.init_complete();
+            let _ = self.completed_tx.send(true);
+        }
         Some(rx)
     }
 
@@ -158,8 +189,10 @@ impl ZlmTrackCoordinator {
     /// Pipe), finalizing if the surviving tracks have all registered.
     fn expect_one_less(&self) {
         let mut state = self.state.lock().expect("track count mutex poisoned");
-        state.expected = state.expected.saturating_sub(1);
-        self.try_finalize(&mut state);
+        if state.reject_one() {
+            self.media.init_complete();
+            let _ = self.completed_tx.send(true);
+        }
     }
 
     async fn wait_complete(&self, rx: &mut watch::Receiver<bool>) {
@@ -184,8 +217,10 @@ impl ZlmTrackCoordinator {
                     state.registered,
                     state.expected
                 );
-                state.expected = state.registered;
-                self.try_finalize(&mut state);
+                if state.timeout() {
+                    self.media.init_complete();
+                    let _ = self.completed_tx.send(true);
+                }
             }
         }
     }
@@ -210,25 +245,43 @@ fn zlm_codec_id(id: ffmpeg_next::codec::Id) -> Option<CodecId> {
 }
 
 /// ZLM needs parameter sets in-band even when RTSP carries them only in SDP.
+/// Reuses `scratch` to avoid per-frame allocations on AVCC or keyframe prepends.
+fn video_payload_into<'a>(
+    data: &'a [u8],
+    is_key: bool,
+    avcc: bool,
+    parameter_sets: Option<&[u8]>,
+    scratch: &'a mut Vec<u8>,
+) -> &'a [u8] {
+    let sets = parameter_sets.filter(|_| is_key);
+    if !avcc && sets.is_none() {
+        return data;
+    }
+    scratch.clear();
+    if let Some(sets) = sets {
+        scratch.extend_from_slice(sets);
+    }
+    if avcc {
+        ffmpeg_bus::bsf::write_avcc_to_annexb(data, scratch);
+    } else {
+        scratch.extend_from_slice(data);
+    }
+    scratch.as_slice()
+}
+
+#[cfg(test)]
 fn video_payload<'a>(
     data: &'a [u8],
     is_key: bool,
     avcc: bool,
     parameter_sets: Option<&[u8]>,
 ) -> std::borrow::Cow<'a, [u8]> {
-    let payload = if avcc {
-        std::borrow::Cow::Owned(ffmpeg_bus::bsf::convert_avcc_to_annexb(data).to_vec())
-    } else {
-        std::borrow::Cow::Borrowed(data)
-    };
-    match parameter_sets.filter(|_| is_key) {
-        Some(sets) => {
-            let mut out = Vec::with_capacity(sets.len() + payload.len());
-            out.extend_from_slice(sets);
-            out.extend_from_slice(&payload);
-            std::borrow::Cow::Owned(out)
+    let mut scratch = Vec::new();
+    match video_payload_into(data, is_key, avcc, parameter_sets, &mut scratch) {
+        s if std::ptr::eq(s.as_ptr(), data.as_ptr()) && s.len() == data.len() => {
+            std::borrow::Cow::Borrowed(data)
         }
-        None => payload,
+        _ => std::borrow::Cow::Owned(scratch),
     }
 }
 
@@ -275,10 +328,15 @@ async fn forward_raw_packet_stream_to_zlm(
     let default_fps = av.fps();
     let audio_sample_rate = av.sample_rate();
     let audio_channels = av.channels();
+    let time_base = av.time_base();
+    let aac_extradata = (source_codec == ffmpeg_next::codec::Id::AAC)
+        .then(|| ffmpeg_bus::bsf::get_extradata(av.parameters()).map(|b| b.to_vec()))
+        .flatten();
     let mut invalid_aac_reported = false;
     let mut track_initialized = false;
     let mut needs_conversion = false;
     let mut conversion_checked = false;
+    let mut scratch = Vec::new();
 
     while let Some(opt) = stream.next().await {
         let Some(frame) = opt else { continue };
@@ -367,24 +425,25 @@ async fn forward_raw_packet_stream_to_zlm(
             }
         }
 
-        let time_base = av.time_base();
         let pts_ms = frame.pts_ms(time_base);
         let dts_ms = frame.dts_ms(time_base);
 
-        let data = video_payload(
+        let data = video_payload_into(
             frame.data.as_ref(),
             frame.is_key,
             matches!(av_type, OutputAvType::Video) && needs_conversion,
             parameter_sets.as_deref(),
+            &mut scratch,
         );
 
         if source_codec == ffmpeg_next::codec::Id::AAC
             && !(data.len() >= 7 && data[0] == 0xff && data[1] & 0xf6 == 0xf0)
         {
-            let header = ffmpeg_bus::bsf::get_extradata(av.parameters())
+            let header = aac_extradata
+                .as_deref()
                 .and_then(|config| aac_adts_header(config, data.len()));
             if let Some(header) = header {
-                if !media.input_aac(data.as_ref(), dts_ms.max(0.0) as u64, Some(&header)) {
+                if !media.input_aac(data, dts_ms.max(0.0) as u64, Some(&header)) {
                     log::warn!("ZLM: AAC input failed (dts_ms={dts_ms})");
                 }
             } else if !invalid_aac_reported {
@@ -393,7 +452,7 @@ async fn forward_raw_packet_stream_to_zlm(
             }
             continue;
         }
-        let zlm_frame = ZlmFrame::new(make_codec_id(), dts_ms as u64, pts_ms as u64, data.as_ref());
+        let zlm_frame = ZlmFrame::new(make_codec_id(), dts_ms as u64, pts_ms as u64, data);
         if !media.input_frame(&zlm_frame) {
             log::warn!(
                 "ZLM: input_frame failed (av={:?}, pts_ms={}, dts_ms={}, len={})",
