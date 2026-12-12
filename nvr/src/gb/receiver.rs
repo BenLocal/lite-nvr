@@ -1,14 +1,13 @@
 //! The media-receive seam. The bridge depends only on the `MediaReceiver` trait,
-//! so pull/teardown logic is testable without ZLM. The real impl drives the
-//! `ZlmControl` worker; the worker owns the `RtpServer`, so nothing here holds a
-//! raw ZLM pointer — no `unsafe impl Send`.
+//! so pull/teardown logic is testable without ZLM.
 
 use std::net::SocketAddr;
 
 use async_trait::async_trait;
 use gb28181::Transport;
 
-use crate::zlm::cmd::{ZlmControl, mode_for};
+use rszlm::server::RtpServer;
+use rszlm_tokio_async::async_api::rtp_server_connect;
 
 /// A live receiver ZLM opened for one stream. Dropping it releases the port.
 // async_trait adds #[must_use] to futures, which are already must-use.
@@ -34,37 +33,18 @@ pub trait MediaReceiver: Send + Sync {
     ) -> anyhow::Result<Box<dyn ReceiverHandle>>;
 }
 
-/// Real receiver: drives the `ZlmControl` worker to create/connect/close
-/// `RtpServer`s that publish `stream_id` under ZLM's `rtp` app.
-pub struct ZlmRtpReceiver {
-    control: ZlmControl,
-}
-
-impl ZlmRtpReceiver {
-    pub fn new(control: ZlmControl) -> Self {
-        Self { control }
-    }
-}
-
-struct ZlmReceiverHandle {
-    stream_id: String,
-    port: u16,
-    control: ZlmControl,
-}
+/// Each session owns its server so dropping it releases only its own port.
+pub struct ZlmRtpReceiver;
 
 #[async_trait]
-impl ReceiverHandle for ZlmReceiverHandle {
+impl ReceiverHandle for RtpServer {
     fn port(&self) -> u16 {
-        self.port
+        self.bind_port()
     }
-    async fn connect(&self, remote: SocketAddr) -> anyhow::Result<()> {
-        self.control.connect_rtp(&self.stream_id, remote).await
-    }
-}
 
-impl Drop for ZlmReceiverHandle {
-    fn drop(&mut self) {
-        self.control.close_rtp(&self.stream_id); // fire-and-forget, releases the port
+    async fn connect(&self, remote: SocketAddr) -> anyhow::Result<()> {
+        rtp_server_connect(self, &remote.ip().to_string(), remote.port()).await?;
+        Ok(())
     }
 }
 
@@ -75,15 +55,8 @@ impl MediaReceiver for ZlmRtpReceiver {
         stream_id: &str,
         transport: Transport,
     ) -> anyhow::Result<Box<dyn ReceiverHandle>> {
-        let port = self
-            .control
-            .open_rtp(stream_id, mode_for(transport))
-            .await?;
-        Ok(Box::new(ZlmReceiverHandle {
-            stream_id: stream_id.to_string(),
-            port,
-            control: self.control.clone(),
-        }))
+        let server = crate::zlm::cmd::open_rtp(stream_id, transport).await?;
+        Ok(Box::new(server))
     }
 }
 

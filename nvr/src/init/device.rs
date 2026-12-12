@@ -3,7 +3,6 @@ use std::sync::Arc;
 use anyhow::Context;
 
 use nvr_db::device::DeviceInfo;
-use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::{db::app_db_conn, manager};
@@ -11,23 +10,15 @@ use media_pipe_core::{InputConfig, PipeConfig};
 
 pub(crate) fn init_device_pipes(
     detect_hub: &'static crate::detect::hub::DetectHub,
-    zlm_ready: oneshot::Receiver<()>,
     cancel: CancellationToken,
-) -> anyhow::Result<()> {
+) {
     tokio::spawn(async move {
-        tokio::select! {
-         _ = zlm_ready => {
-            log::info!("ZLM server is ready");
-            init_device_pipes_inner(detect_hub).await.unwrap_or_else(|e| {
-                log::error!("Failed to init device pipes: {:#}", e);
-             });
-         },
-         _ = cancel.cancelled() => {
-             log::info!("Cancel signal received");
-         },
+        if !cancel.is_cancelled()
+            && let Err(err) = init_device_pipes_inner(detect_hub).await
+        {
+            log::error!("Failed to init device pipes: {err:#}");
         }
     });
-    Ok(())
 }
 
 async fn init_device_pipes_inner(

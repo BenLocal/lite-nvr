@@ -8,7 +8,6 @@ use gb28181::{GbServer, MediaSession, MediaSpec, SsrcKind, StreamType, Transport
 
 use crate::gb::receiver::{MediaReceiver, ReceiverHandle};
 use crate::gb::stream_map::StreamMap;
-use crate::zlm::cmd::ZlmControl;
 use crate::zlm::media_cache::MediaCache;
 
 /// A live pull: the ZLM receiver (kept alive) plus the GB media dialog.
@@ -38,7 +37,6 @@ pub struct GbBridge {
     shutting_down: std::sync::atomic::AtomicBool,
     next_session_id: std::sync::atomic::AtomicU64,
     media_cache: MediaCache,
-    control: ZlmControl,
     tcp_active_connect_timeout: std::time::Duration,
     #[cfg(test)]
     reader_count_override: Option<ReaderCountProbe>,
@@ -56,12 +54,7 @@ pub struct GbStreamStatus {
 }
 
 impl GbBridge {
-    pub fn new(
-        server: GbServer,
-        media_ip: String,
-        receiver: Box<dyn MediaReceiver>,
-        control: ZlmControl,
-    ) -> Self {
+    pub fn new(server: GbServer, media_ip: String, receiver: Box<dyn MediaReceiver>) -> Self {
         Self {
             server,
             media_ip,
@@ -72,7 +65,6 @@ impl GbBridge {
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             next_session_id: std::sync::atomic::AtomicU64::new(1),
             media_cache: MediaCache,
-            control,
             tcp_active_connect_timeout: DEFAULT_TCP_ACTIVE_CONNECT_TIMEOUT,
             #[cfg(test)]
             reader_count_override: None,
@@ -126,7 +118,7 @@ impl GbBridge {
                 .map(|s| s.source_id.clone())
                 .unwrap_or_else(|| stream_id.clone());
             let rtp = if live {
-                self.control.rtp_info("rtp", &source).await
+                crate::zlm::cmd::rtp_info(source).await
             } else {
                 None
             };

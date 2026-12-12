@@ -37,14 +37,13 @@
   - ZLM 依赖隔离在 `MediaReceiver` trait 后面，桥的测试用 fake receiver 加真实 `GbServer↔GbClient` loopback。
 - **ZLM**
   - 负责收 PS/RTP 并发布到 **`rtp` app**：`RtpServer::new(0, mode, stream_id)`，端口由 ZLM 自己挑。
-  - 所有 `RtpServer` 的创建、connect、关闭以及 `rtp_get_info`，都在专用 OS 线程 `zlm-rtp`（`ZlmControl`，`nvr/src/zlm/cmd.rs`）上执行。
-  - **为什么用专用线程**：`RtpServer` 是裸 FFI 指针，不跨线程就不需要 `unsafe impl Send`。备选方案是每次操作 `spawn_blocking`，但那样还得保留 unsafe Send 包装，所以没采用。
+  - 每个接收句柄直接持有支持 `Send + Sync` 的 `RtpServer`，会话结束时释放端口。创建和查询走 `spawn_blocking`，TCP 主动连接用 `rszlm_tokio_async::async_api::rtp_server_connect` 等待结果。
 
 ## 关键决策与理由
 
 - **按需拉流，没有常驻管道**
   - `input_type=gb28181` 的设备在 `ensure_device_pipe` 里只登记映射，不建 pipe。
-  - 有观众打开 `/media/rtp/<nvr设备id>.live.flv` 时，ZLM 触发 `on_media_not_found`，桥会依次 `open_rtp`、`invite_play`、（TCP-active 时）`connect_rtp`。
+  - 有观众打开 `/media/rtp/<nvr设备id>.live.flv` 时，ZLM 触发 `on_media_not_found`，桥会依次 `open_rtp`、`invite_play`、（TCP-active 时）`rtp_server_connect`。
   - 最后一个观众离开时，ZLM 触发 `on_media_no_reader`，桥发 BYE 并 drop handle，释放端口。
 - **`stream_id` 就是 nvr 设备 id，不是 GB 编码**
   - 钩子只按 stream 名匹配，与 app 无关。
@@ -62,7 +61,7 @@
   - 切换 transport 要等上一路拉流拆掉之后才生效。
 - **TCP-active 两阶段**
   - 先开 Active 模式的 `RtpServer`，再 INVITE。
-  - 从 200 OK 的应答 SDP（`c=` / `m=`）里拿设备媒体地址，然后 `connect_rtp`。
+  - 从 200 OK 的应答 SDP（`c=` / `m=`）里拿设备媒体地址，然后 `rtp_server_connect`。
   - connect 结果在 ZLM 线程的回调里异步返回（oneshot 移进回调），外层用 5 s 超时兜底，超时后 drop handle 释放端口。
 - **流状态以 ZLM 为准**
   - `MediaCache::is_live` 实时调 `MediaSource::for_each` 查询，不在本地缓存。

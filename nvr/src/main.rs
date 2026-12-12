@@ -1,4 +1,3 @@
-use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::db::init_app_db;
@@ -83,10 +82,7 @@ async fn run() -> ! {
     let (detect_configs, detect_models_dir) = detect::model_config();
     let detect_hub = detect::hub::DetectHub::init(detect_configs, detect_models_dir, 500);
 
-    let (ready_tx, ready_rx) = oneshot::channel();
-    // start zlm server
-    let cancel_clone = cancel.clone();
-    zlm::server::start_zlm_server(cancel_clone, ready_tx).unwrap();
+    let zlm_server = zlm::server::start_zlm_server().await.expect("start ZLM");
 
     // start the GB28181 platform (on-demand bridge) if configured
     if let Some(gb_cfg) = config.gb().cloned()
@@ -96,8 +92,7 @@ async fn run() -> ! {
     }
 
     // init device pipes
-    let cancel_clone = cancel.clone();
-    crate::init::device::init_device_pipes(detect_hub, ready_rx, cancel_clone).unwrap();
+    crate::init::device::init_device_pipes(detect_hub, cancel.clone());
 
     // start the record-segment transport worker (copies segments to remote
     // storage targets configured via the API)
@@ -156,7 +151,9 @@ async fn run() -> ! {
         // the process is still fully alive. Leaving live sessions (external
         // RTSP pushers, players) to exit-time C++ static destruction is what
         // kept segfaulting after the producer-side fixes.
-        let _ = tokio::task::spawn_blocking(crate::zlm::server::stop_all).await;
+        if let Err(err) = crate::zlm::server::stop_all(zlm_server).await {
+            log::error!("ZLM shutdown failed: {err:#}");
+        }
     };
     if tokio::time::timeout(std::time::Duration::from_secs(5), teardown)
         .await

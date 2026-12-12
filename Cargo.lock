@@ -2141,9 +2141,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 6.0.0",
  "rand_core 0.10.1",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2985,7 +2987,7 @@ checksum = "4bb170bcc9e05b40b39255ede7f3c1912e169db545e43530f4da58bbb7ab08b1"
 dependencies = [
  "bitmask-enum",
  "getset",
- "nix",
+ "nix 0.26.4",
  "parse-display",
 ]
 
@@ -3358,6 +3360,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.31.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
+dependencies = [
+ "bitflags 2.11.0",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "no_std_io2"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3560,6 +3574,7 @@ dependencies = [
  "pavao",
  "reqwest 0.13.2",
  "rszlm",
+ "rszlm-tokio-async",
  "serde",
  "serde_json",
  "socketioxide",
@@ -4777,17 +4792,16 @@ dependencies = [
 [[package]]
 name = "rszlm"
 version = "0.2.0"
-source = "git+https://github.com/BenLocal/rszlm.git#4bdff1a7877c0fd2f9b29e179379bfcf2a4bd7c5"
+source = "git+https://github.com/BenLocal/rszlm.git#254eb2d0b54e08417547f11022cfb3ca569ad59e"
 dependencies = [
  "anyhow",
- "once_cell",
  "rszlm-sys",
 ]
 
 [[package]]
 name = "rszlm-sys"
 version = "0.1.2"
-source = "git+https://github.com/BenLocal/rszlm.git#4bdff1a7877c0fd2f9b29e179379bfcf2a4bd7c5"
+source = "git+https://github.com/BenLocal/rszlm.git#254eb2d0b54e08417547f11022cfb3ca569ad59e"
 dependencies = [
  "bindgen 0.72.1",
  "cc",
@@ -4796,9 +4810,19 @@ dependencies = [
  "num_cpus",
  "pkg-config",
  "regex",
+ "sha2 0.10.9",
  "tar",
  "ureq 3.3.0",
  "zip",
+]
+
+[[package]]
+name = "rszlm-tokio-async"
+version = "0.2.0"
+source = "git+https://github.com/BenLocal/rszlm.git#254eb2d0b54e08417547f11022cfb3ca569ad59e"
+dependencies = [
+ "rszlm",
+ "tokio",
 ]
 
 [[package]]
@@ -6455,9 +6479,9 @@ dependencies = [
 
 [[package]]
 name = "typed-path"
-version = "0.12.3"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typeid"
@@ -7602,15 +7626,19 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "8.6.0"
+version = "9.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
+checksum = "23f17fbc870bfac28c6228aed7d6e6df352e26bf7015c4313727e16a7a01ce5e"
 dependencies = [
  "crc32fast",
  "flate2",
+ "getrandom 0.4.3",
  "indexmap",
+ "libc",
  "memchr",
+ "nix 0.31.3",
  "typed-path",
+ "windows-sys 0.61.2",
  "zopfli",
 ]
 

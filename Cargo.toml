@@ -31,6 +31,7 @@ tempfile = "3"
 # Media
 ffmpeg-next = { version = "8" }
 rszlm = { git = "https://github.com/BenLocal/rszlm.git" }
+rszlm-tokio-async = { git = "https://github.com/BenLocal/rszlm.git" }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"

@@ -75,7 +75,6 @@ async fn pull_on_not_found_then_release_on_no_reader() {
         server,
         "127.0.0.1".into(),
         Box::new(FakeReceiver::default()),
-        crate::zlm::cmd::ZlmControl::spawn(),
     );
 
     // a lower device registers + answers
@@ -120,12 +119,7 @@ async fn pull_uses_udp_transport_and_skips_connect() {
     let server_addr = server.local_addr();
     let fake = FakeReceiver::default();
     let probe = fake.clone();
-    let bridge = GbBridge::new(
-        server,
-        "127.0.0.1".into(),
-        Box::new(fake),
-        crate::zlm::cmd::ZlmControl::spawn(),
-    );
+    let bridge = GbBridge::new(server, "127.0.0.1".into(), Box::new(fake));
 
     let (client, answerer) = spawn_answering_client(server_addr).await;
     wait_registered(&mut server_events).await;
@@ -144,12 +138,10 @@ async fn pull_uses_udp_transport_and_skips_connect() {
 async fn stream_status_reports_mappings_with_live_flag() {
     let scfg = GbServerConfig::new(PLATFORM, DOMAIN, "127.0.0.1:0".parse().unwrap());
     let (server, _ev) = GbServer::bind(scfg).await.unwrap();
-    let control = crate::zlm::cmd::ZlmControl::spawn();
     let bridge = GbBridge::new(
         server,
         "127.0.0.1".into(),
         Box::new(FakeReceiver::default()),
-        control,
     );
     bridge.register_mapping("cam1", DEVICE, CHANNEL, gb28181::Transport::TcpActive);
     let status = bridge.stream_status().await;
@@ -170,12 +162,7 @@ async fn pull_active_does_two_phase_connect() {
     let server_addr = server.local_addr();
     let fake = FakeReceiver::default();
     let probe = fake.clone();
-    let bridge = GbBridge::new(
-        server,
-        "127.0.0.1".into(),
-        Box::new(fake),
-        crate::zlm::cmd::ZlmControl::spawn(),
-    );
+    let bridge = GbBridge::new(server, "127.0.0.1".into(), Box::new(fake));
 
     let (client, answerer) = spawn_answering_client(server_addr).await;
     wait_registered(&mut server_events).await;
@@ -204,12 +191,7 @@ async fn concurrent_not_found_starts_only_one_pull() {
     let addr = server.local_addr();
     let fake = FakeReceiver::default();
     let probe = fake.clone();
-    let bridge = GbBridge::new(
-        server,
-        "127.0.0.1".into(),
-        Box::new(fake),
-        crate::zlm::cmd::ZlmControl::spawn(),
-    );
+    let bridge = GbBridge::new(server, "127.0.0.1".into(), Box::new(fake));
     let (client, answerer) = spawn_answering_client(addr).await;
     wait_registered(&mut events).await;
     bridge.register_mapping("review-cam", DEVICE, CHANNEL, Transport::Udp);
@@ -231,12 +213,7 @@ async fn unregister_waits_for_pending_pull() {
     let addr = server.local_addr();
     let fake = FakeReceiver::default();
     let probe = fake.clone();
-    let bridge = GbBridge::new(
-        server,
-        "127.0.0.1".into(),
-        Box::new(fake),
-        crate::zlm::cmd::ZlmControl::spawn(),
-    );
+    let bridge = GbBridge::new(server, "127.0.0.1".into(), Box::new(fake));
     let (client, answerer) = spawn_answering_client(addr).await;
     wait_registered(&mut events).await;
     bridge.register_mapping("review-cam", DEVICE, CHANNEL, Transport::Udp);
@@ -257,12 +234,10 @@ async fn unregister_waits_for_pending_pull() {
 async fn owns_stream_only_for_registered_mappings() {
     let scfg = GbServerConfig::new(PLATFORM, DOMAIN, "127.0.0.1:0".parse().unwrap());
     let (server, _ev) = GbServer::bind(scfg).await.unwrap();
-    let control = crate::zlm::cmd::ZlmControl::spawn();
     let bridge = GbBridge::new(
         server,
         "127.0.0.1".into(),
         Box::new(FakeReceiver::default()),
-        control,
     );
     assert!(!bridge.owns_stream("cam1"));
     bridge.register_mapping("cam1", DEVICE, CHANNEL, gb28181::Transport::Udp);
@@ -278,12 +253,7 @@ async fn pull_active_connect_failure_sends_bye() {
     let server_addr = server.local_addr();
     let fake = FakeReceiver::failing_connect("connection refused");
     let probe = fake.clone();
-    let bridge = GbBridge::new(
-        server,
-        "127.0.0.1".into(),
-        Box::new(fake),
-        crate::zlm::cmd::ZlmControl::spawn(),
-    );
+    let bridge = GbBridge::new(server, "127.0.0.1".into(), Box::new(fake));
 
     let (client, mut closed_rx, answerer) = spawn_answering_client_with_closed(server_addr).await;
     wait_registered(&mut server_events).await;
@@ -313,13 +283,8 @@ async fn pull_active_connect_timeout_sends_bye() {
     let server_addr = server.local_addr();
     let fake = FakeReceiver::hanging_connect();
     let probe = fake.clone();
-    let bridge = GbBridge::new(
-        server,
-        "127.0.0.1".into(),
-        Box::new(fake),
-        crate::zlm::cmd::ZlmControl::spawn(),
-    )
-    .with_tcp_active_connect_timeout(Duration::from_millis(50));
+    let bridge = GbBridge::new(server, "127.0.0.1".into(), Box::new(fake))
+        .with_tcp_active_connect_timeout(Duration::from_millis(50));
 
     let (client, mut closed_rx, answerer) = spawn_answering_client_with_closed(server_addr).await;
     wait_registered(&mut server_events).await;
@@ -353,7 +318,6 @@ async fn no_reader_skips_teardown_when_readers_reconnected() {
         server,
         "127.0.0.1".into(),
         Box::new(FakeReceiver::default()),
-        crate::zlm::cmd::ZlmControl::spawn(),
     )
     .with_reader_count_probe(std::sync::Arc::new(move |_| {
         probe.load(std::sync::atomic::Ordering::SeqCst)
@@ -392,7 +356,6 @@ async fn stale_no_reader_skips_teardown_for_replacement_session() {
         server,
         "127.0.0.1".into(),
         Box::new(FakeReceiver::default()),
-        crate::zlm::cmd::ZlmControl::spawn(),
     );
 
     let (client, answerer) = spawn_answering_client(server_addr).await;

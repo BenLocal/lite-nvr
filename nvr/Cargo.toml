@@ -50,6 +50,7 @@ xiaomi = { path = "../crates/xiaomi" }
 gb28181 = { path = "../crates/gb28181" }
 nvr-onvif = { path = "../crates/nvr-onvif" }
 rszlm = { workspace = true }
+rszlm-tokio-async = { workspace = true }
 uuid = { workspace = true }
 turso = { workspace = true }
 harsh = { workspace = true }
