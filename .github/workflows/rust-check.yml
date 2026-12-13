@@ -7,6 +7,7 @@ on:
       - '**/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/pre_install_deps.sh'
+      - 'scripts/download_sherpa_onnx_libs.sh'
       - 'scripts/tests/**'
       - '.github/workflows/rust-check.yml'
   pull_request:
@@ -15,6 +16,7 @@ on:
       - '**/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/pre_install_deps.sh'
+      - 'scripts/download_sherpa_onnx_libs.sh'
       - 'scripts/tests/**'
       - '.github/workflows/rust-check.yml'
 
@@ -82,6 +84,15 @@ jobs:
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      # sherpa-onnx-sys trusts an existing lib directory even if the restored
+      # Cargo cache lacks its static archives. Keep the SDK outside target/.
+      - name: Prepare sherpa-onnx static libraries
+        run: |
+          bash scripts/download_sherpa_onnx_libs.sh --static --dest "$RUNNER_TEMP/sherpa-onnx"
+          lib_dir=$(realpath "$RUNNER_TEMP"/sherpa-onnx/*/lib)
+          test -s "$lib_dir/libsherpa-onnx-c-api.a"
+          echo "SHERPA_ONNX_LIB_DIR=$lib_dir" >> "$GITHUB_ENV"
 
       - name: Cargo fmt check
         run: cargo fmt --check
