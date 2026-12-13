@@ -21,7 +21,7 @@ axum = { workspace = true, features = ["ws"] }
 socketioxide = "0.18"
 tokio-tungstenite = "0.29"
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
-tokio-util = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 futures = { workspace = true }
 # `serde` carries binary Socket.IO payloads (voice chat audio).
 bytes = { workspace = true, features = ["serde"] }

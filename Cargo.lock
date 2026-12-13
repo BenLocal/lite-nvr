@@ -4792,7 +4792,7 @@ dependencies = [
 [[package]]
 name = "rszlm"
 version = "0.2.0"
-source = "git+https://github.com/BenLocal/rszlm.git#254eb2d0b54e08417547f11022cfb3ca569ad59e"
+source = "git+https://github.com/BenLocal/rszlm.git#03c0c0706e8e87fdbdee109d3dde5445e823049a"
 dependencies = [
  "anyhow",
  "rszlm-sys",
@@ -4801,7 +4801,7 @@ dependencies = [
 [[package]]
 name = "rszlm-sys"
 version = "0.1.2"
-source = "git+https://github.com/BenLocal/rszlm.git#254eb2d0b54e08417547f11022cfb3ca569ad59e"
+source = "git+https://github.com/BenLocal/rszlm.git#03c0c0706e8e87fdbdee109d3dde5445e823049a"
 dependencies = [
  "bindgen 0.72.1",
  "cc",
@@ -4819,7 +4819,7 @@ dependencies = [
 [[package]]
 name = "rszlm-tokio-async"
 version = "0.2.0"
-source = "git+https://github.com/BenLocal/rszlm.git#254eb2d0b54e08417547f11022cfb3ca569ad59e"
+source = "git+https://github.com/BenLocal/rszlm.git#03c0c0706e8e87fdbdee109d3dde5445e823049a"
 dependencies = [
  "rszlm",
  "tokio",

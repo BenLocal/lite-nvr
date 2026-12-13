@@ -1,18 +1,38 @@
 use anyhow::Context;
-use rszlm::obj::RecordInfoSnapshot;
-use rszlm_tokio_async::action::{
-    EnvInitConfig, HookSubscriptions, RuntimeConfig, ServerConfig, ZlmEvent, ZlmRuntime,
+use rszlm::{
+    event::{EVENTS, Event},
+    init::{EnvInitBuilder, set_global_option},
+    obj::RecordInfoSnapshot,
+    server::{http_server_start, rtmp_server_start, rtsp_server_start, stop_all_server},
 };
+use rszlm_tokio_async::EventAsyncExt;
 use std::path::{Path, PathBuf};
+use tokio_util::task::TaskTracker;
 
 pub(crate) struct Server {
-    runtime: ZlmRuntime,
-    events: tokio::task::JoinHandle<()>,
+    previous_hooks: Event,
+    archives: TaskTracker,
+    listening: bool,
+}
+
+// Also roll back partially bound listeners if startup fails or is cancelled.
+impl Drop for Server {
+    fn drop(&mut self) {
+        if self.listening {
+            stop_all_server();
+        }
+        EVENTS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .restore(std::mem::take(&mut self.previous_hooks));
+    }
 }
 
 pub(crate) async fn stop_all(server: Server) -> anyhow::Result<()> {
-    server.runtime.shutdown().await?;
-    server.events.await?;
+    let archives = server.archives.clone();
+    tokio::task::spawn_blocking(move || drop(server)).await?;
+    archives.close();
+    archives.wait().await;
     Ok(())
 }
 
@@ -41,67 +61,81 @@ pub(crate) fn rtmp_port() -> anyhow::Result<u16> {
 }
 
 pub(crate) async fn start_zlm_server() -> anyhow::Result<Server> {
-    let config = RuntimeConfig {
-        env_init: Some(EnvInitConfig {
-            log_level: Some(0),
-            log_mask: Some(0),
-            thread_num: Some(20),
-            ..Default::default()
-        }),
-        ini_options: vec![
-            ("hls.broadcastRecordTs".into(), "1".into()),
-            ("hls.segDur".into(), "60".into()),
-        ],
-        servers: ServerConfig {
-            http: Some((8553, false)),
-            rtsp: Some((rtsp_port()?, false)),
-            rtmp: Some((rtmp_port()?, false)),
-            ..Default::default()
-        },
-        hooks: HookSubscriptions {
-            media_publish: true,
-            media_changed: false,
-            media_no_reader: false,
-            media_not_found: false,
-            record_mp4: false,
-            record_ts: false,
-            flow_report: false,
-            media_send_rtp_stop: false,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut runtime = tokio::task::spawn_blocking(move || ZlmRuntime::start(config)).await??;
-    let mut rx = runtime
-        .take_events()
-        .context("missing ZLM event receiver")?;
-    let events = tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            if let ZlmEvent::MediaPublish {
-                info, responder, ..
-            } = event
-            {
-                // Reply off the ZLM poller so a duplicate ANNOUNCE cannot unwind
-                // a C++ exception through the Rust callback.
-                responder.allow(false, false);
-                log::info!(
-                    "ZLM: media publish, app: {}, stream: {}",
-                    info.app,
-                    info.stream
-                );
-            }
-        }
-    });
-    install_hooks();
-    Ok(Server { runtime, events })
+    let rtsp = rtsp_port()?;
+    let rtmp = rtmp_port()?;
+    tokio::task::spawn_blocking(move || {
+        EnvInitBuilder::new()
+            .log_level(0)
+            .log_mask(0)
+            .thread_num(20)
+            .build();
+        set_global_option("hls.broadcastRecordTs", "1");
+        set_global_option("hls.segDur", "60");
+
+        let mut server = install_hooks()?;
+        anyhow::ensure!(
+            http_server_start(8553, false) != 0,
+            "cannot bind ZLM HTTP port 8553"
+        );
+        server.listening = true;
+        anyhow::ensure!(
+            rtsp_server_start(rtsp, false) != 0,
+            "cannot bind ZLM RTSP port {rtsp}"
+        );
+        anyhow::ensure!(
+            rtmp_server_start(rtmp, false) != 0,
+            "cannot bind ZLM RTMP port {rtmp}"
+        );
+        Ok(server)
+    })
+    .await?
 }
 
-fn install_hooks() {
+fn install_hooks() -> anyhow::Result<Server> {
+    let mut events = EVENTS.write().unwrap();
+    let previous_hooks = std::mem::take(&mut *events);
+    let archives = TaskTracker::new();
+    if let Err(err) = register_hooks(&mut events, &archives) {
+        events.restore(previous_hooks);
+        return Err(err);
+    }
+    Ok(Server {
+        previous_hooks,
+        archives,
+        listening: false,
+    })
+}
+
+fn register_hooks(events: &mut Event, archives: &TaskTracker) -> anyhow::Result<()> {
+    // Reply off the native poller so a duplicate ANNOUNCE cannot unwind a
+    // C++ exception through the Rust callback.
+    events.on_media_publish_async(|event| async move {
+        event.responder.allow(false, false);
+        log::info!(
+            "ZLM: media publish, app: {}, stream: {}",
+            event.info.app,
+            event.info.stream
+        );
+    })?;
+
+    // Removing an async hook cancels its futures. Track the archive independently
+    // and keep a token until even the last native callback releases its clone.
+    let callback = archives.token();
     let runtime = tokio::runtime::Handle::current();
-    let mut events = rszlm::event::EVENTS.write().unwrap();
-    // The runtime's fixed not-found response cannot distinguish GB streams.
-    // Capture the session id synchronously too, before a replacement pull starts.
-    let runtime_nf = runtime.clone();
+    events.on_record_ts(move |event| {
+        let record = event.ts.to_snapshot();
+        callback.task_tracker().spawn_on(
+            async move {
+                if let Err(err) = persist_record_ts(record).await {
+                    log::error!("ZLM: persist record ts failed: {err:#}");
+                }
+            },
+            &runtime,
+        );
+    });
+
+    // The async hook only supports one fixed response for all streams.
+    let runtime_nf = tokio::runtime::Handle::current();
     events.on_media_not_found(move |media| {
         let app = media.url_info.app();
         let stream = media.url_info.stream();
@@ -122,7 +156,8 @@ fn install_hooks() {
         });
         false
     });
-    let runtime_nr = runtime.clone();
+    // Capture the session before a replacement pull can take its place.
+    let runtime_nr = tokio::runtime::Handle::current();
     events.on_media_no_reader(move |media| {
         let stream = media.sender.stream();
         let Some(bridge) = crate::gb::bridge() else {
@@ -139,15 +174,7 @@ fn install_hooks() {
         });
     });
 
-    // Archive every segment even when the bounded runtime queue is full.
-    events.on_record_ts(move |record| {
-        let snapshot = record.ts.to_snapshot();
-        runtime.spawn(async move {
-            if let Err(err) = persist_record_ts(snapshot).await {
-                log::error!("ZLM: persist record ts failed: {err:#}");
-            }
-        });
-    });
+    Ok(())
 }
 
 fn record_archive_root() -> anyhow::Result<PathBuf> {
