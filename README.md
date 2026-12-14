@@ -22,6 +22,23 @@ make install-deps   # download FFmpeg & ZLMediaKit into ./ffmpeg and ./zlm
 make run            # = cargo run --package nvr, with LD_LIBRARY_PATH set up
 ```
 
+### Persistent storage
+
+Use `NVR_DATA_DIR=/mnt/data/lite-nvr/data make run`, `./nvr --data-dir /mnt/data/lite-nvr/data`
+or `./start.sh run --data-dir /mnt/data/lite-nvr/data` in a Linux package.
+The command-line path takes priority over `NVR_DATA_DIR`. Either setting overrides
+`NVR_RECORD_DIR` and `NVR_MERGE_DIR`. Omit both to keep legacy paths.
+
+The directory contains `nvr.db` (settings, devices, users, recording index and jobs),
+`records/` (archived TS files), `record-merges/` (MP4 downloads and temporary files)
+and `www/` (live HLS). Background mode via `start.sh start` also writes `nvr.log` here.
+Mount the directory on persistent storage before starting. A new empty directory
+starts a fresh instance. To migrate, stop the old instance, copy the database
+including its journal files and the media, and preserve absolute archive paths
+inside the container so historical playback still works.
+
+### Services
+
 | Service | Address |
 | --- | --- |
 | REST API | `http://localhost:18080/api` |

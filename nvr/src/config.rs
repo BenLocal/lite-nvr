@@ -5,23 +5,41 @@ use crate::gb::config::GbConfig;
 
 pub struct NvrConfig {
     db_url: String,
-    /// Optional override for the recording archive directory. `None` falls back
-    /// to the default `<cwd>/data/records`.
-    record_dir: Option<String>,
+    data_dir: Option<PathBuf>,
     /// GB28181 platform config, or `None` when disabled (`NVR_GB_ENABLE != 1`).
     gb: Option<GbConfig>,
 }
 
 impl NvrConfig {
-    pub fn new(db_url: &str) -> Self {
+    fn from_env() -> Self {
+        let mut args = std::env::args_os().skip(1);
+        let data_dir = if args.next().as_deref() == Some(std::ffi::OsStr::new("--data-dir")) {
+            Some(
+                args.next()
+                    .filter(|s| !s.is_empty())
+                    .expect("--data-dir requires a directory"),
+            )
+        } else {
+            std::env::var_os("NVR_DATA_DIR").filter(|s| !s.is_empty())
+        }
+        .map(|dir| std::path::absolute(dir).expect("resolve NVR_DATA_DIR"));
+        let db_url = match &data_dir {
+            Some(dir) => dir
+                .join("nvr.db")
+                .into_os_string()
+                .into_string()
+                .expect("NVR_DATA_DIR must be UTF-8"),
+            None => "nvr.db".to_string(),
+        };
         Self {
-            db_url: db_url.to_string(),
-            record_dir: std::env::var("NVR_RECORD_DIR")
-                .ok()
-                .map(|dir| dir.trim().to_string())
-                .filter(|dir| !dir.is_empty()),
+            db_url,
+            data_dir,
             gb: GbConfig::from_env(),
         }
+    }
+
+    pub fn data_dir(&self) -> Option<&std::path::Path> {
+        self.data_dir.as_deref()
     }
 
     pub fn db_url(&self) -> &str {
@@ -33,19 +51,31 @@ impl NvrConfig {
         self.gb.as_ref()
     }
 
-    /// Root directory where recordings are archived. Set via `NVR_RECORD_DIR`;
-    /// when unset, defaults to `<cwd>/data/records`.
-    pub fn record_dir(&self) -> PathBuf {
-        if let Some(dir) = &self.record_dir {
-            return PathBuf::from(dir);
+    fn storage(&self, name: &str, legacy_override: &str) -> PathBuf {
+        if let Some(root) = &self.data_dir {
+            return root.join(name);
         }
-        std::env::current_dir()
-            .map(|cwd| cwd.join("data").join("records"))
-            .unwrap_or_else(|_| PathBuf::from("data").join("records"))
+        std::env::var_os(legacy_override)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .unwrap_or_default()
+                    .join("data")
+                    .join(name)
+            })
+    }
+
+    pub fn record_dir(&self) -> PathBuf {
+        self.storage("records", "NVR_RECORD_DIR")
+    }
+
+    pub fn merge_dir(&self) -> PathBuf {
+        self.storage("record-merges", "NVR_MERGE_DIR")
     }
 }
 
 pub fn config() -> &'static NvrConfig {
-    static CONFIG: LazyLock<NvrConfig> = LazyLock::new(|| NvrConfig::new("nvr.db"));
+    static CONFIG: LazyLock<NvrConfig> = LazyLock::new(NvrConfig::from_env);
     &CONFIG
 }

@@ -57,6 +57,15 @@ async fn run() {
 
     // migrate database
     let config = config::config();
+    if let Some(root) = config.data_dir() {
+        for directory in [root.join("www"), config.record_dir(), config.merge_dir()] {
+            if let Err(error) = tokio::fs::create_dir_all(&directory).await {
+                log::error!("Cannot create {}: {error}", directory.display());
+                std::process::exit(1);
+            }
+        }
+        log::info!("NVR data directory: {}", root.display());
+    }
     nvr_db::migrations::migrate(config.db_url())
         .await
         .unwrap_or_else(|e| {

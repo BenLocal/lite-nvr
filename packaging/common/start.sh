@@ -9,7 +9,8 @@
 #
 # Environment (e.g. RUST_LOG, NVR_RECORD_DIR, FFMPEG_BUS_ENCODER_QUEUE_FRAMES) is
 # passed through to nvr; an optional nvr.env next to this script supplies defaults
-# for variables that are not already set. Data (nvr.db, data/records) lives in this directory.
+# for variables that are not already set. Use NVR_DATA_DIR or run --data-dir DIR
+# to keep the database, recordings, merge outputs and live HLS together.
 set -eu
 
 root=$(cd "$(dirname "$0")" && pwd)
@@ -58,6 +59,7 @@ start() {
         echo "nvr already running (pid $(echo $running))"
         return 0
     fi
+    mkdir -p "$(dirname "$log")"
     [ -f "$log" ] && mv "$log" "$log.prev"
     nohup "$bin" "$@" > "$log" 2>&1 < /dev/null &
     sleep 2
@@ -115,6 +117,14 @@ status() {
 
 cmd=${1:-run}
 [ "$#" -gt 0 ] && shift
+if [ "${1:-}" = "--data-dir" ]; then
+    [ -n "${2:-}" ] || { echo "--data-dir requires a directory" >&2; exit 2; }
+    export NVR_DATA_DIR="$2"
+    shift 2
+fi
+if [ -n "${NVR_DATA_DIR:-}" ]; then
+    log="$NVR_DATA_DIR/nvr.log"
+fi
 case "$cmd" in
     run) exec "$bin" "$@" ;;
     start) start "$@" ;;
@@ -125,7 +135,7 @@ case "$cmd" in
         ;;
     status) status ;;
     *)
-        echo "usage: $0 [run|start|stop|restart|status]" >&2
+        echo "usage: $0 [run|start|stop|restart|status] [--data-dir DIR]" >&2
         exit 2
         ;;
 esac

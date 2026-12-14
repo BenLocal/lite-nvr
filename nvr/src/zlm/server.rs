@@ -69,6 +69,13 @@ pub(crate) async fn start_zlm_server() -> anyhow::Result<Server> {
             .log_mask(0)
             .thread_num(20)
             .build();
+        if let Some(root) = crate::config::config().data_dir() {
+            // Only expose the live media tree to the ZLM HTTP server.
+            let www = root.join("www");
+            let www = www.to_str().context("invalid media directory")?;
+            set_global_option("http.rootPath", www);
+            set_global_option("protocol.hls_save_path", www);
+        }
         set_global_option("hls.broadcastRecordTs", "1");
         set_global_option("hls.segDur", "60");
 
