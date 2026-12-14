@@ -1,0 +1,265 @@
+"""Run after make build with ffmpeg, ffprobe and the default NVR ports free."""
+
+import json
+import os
+import signal
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+import unittest
+from contextlib import closing, contextmanager
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+TASKS = "/playback/merge/tasks"
+
+
+class RecordingMergeTest(unittest.TestCase):
+    token = ""
+
+    def request(self, path, body=None, headers=None):
+        request = Request("http://127.0.0.1:18080/api" + path,
+                          json.dumps(body).encode() if body is not None else None,
+                          {"Content-Type": "application/json", **(headers or {})})
+        if self.token:
+            request.add_header("Authorization", "Bearer " + self.token)
+        return urlopen(request, timeout=5)
+
+    def api(self, path, body=None):
+        with self.request(path, body) as response:
+            return json.load(response)["data"]
+
+    @contextmanager
+    def server(self, *, unified=False):
+        log = self.work / "nvr.log"
+        env = dict(os.environ, NVR_GB_ENABLE="0", PATH=f"{self.work}:{os.environ['PATH']}",
+                   NVR_MERGE_DIR=str(self.work / "exports"), NVR_MERGE_TTL_HOURS="1")
+        env.pop("NVR_DATA_DIR", None)
+        env["NVR_RECORD_DIR"] = str(self.work / "archive")
+        if unified:
+            env["NVR_DATA_DIR"] = str(self.work)
+        with socket.socket() as sock:
+            self.assertNotEqual(sock.connect_ex(("127.0.0.1", 18080)), 0, "NVR port in use")
+        with log.open("w") as out:
+            proc = subprocess.Popen([ROOT / "target/debug/nvr"], cwd=self.work.parent if unified else self.work, env=env,
+                                    stdout=out, stderr=subprocess.STDOUT)
+            try:
+                for _ in range(200):
+                    if proc.poll() is not None:
+                        self.fail(log.read_text())
+                    if "record cleanup: worker started" in log.read_text():
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail(log.read_text())
+                self.token = ""
+                for _ in range(50):
+                    try:
+                        self.token = self.api("/user/login", dict(username="admin", password="admin"))["token"]
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+                self.assertTrue(self.token, log.read_text())
+                yield
+            finally:
+                if proc.poll() is None:
+                    proc.send_signal(signal.SIGINT)
+                    self.assertEqual(proc.wait(timeout=10), 0, log.read_text())
+
+    def seed(self):
+        stamp = "2026-01-01T00:00:00Z"
+        with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+            device = dict(id="test", name="测试", input_type="file", record=False,
+                          input_value=str(ROOT / "e2e/test.mp4"), description="",
+                          created_at=stamp, updated_at=stamp)
+            db.execute("INSERT INTO kvs(module,key,sub_key,value) VALUES('device','test','',?)",
+                       (json.dumps(device),))
+            for index, size in enumerate(["320x240", "320x240", "160x120"]):
+                path = self.work / f"part '{index}.ts"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                f"testsrc2=size={size}:rate=25", "-f", "lavfi", "-i",
+                                "sine=frequency=440", "-t", "2", "-c:v", "libx264",
+                                "-c:a", "aac", str(path)], check=True)
+                db.execute("""INSERT INTO record_segments
+                    (id,stream,start_time,duration,file_size,file_path,create_time,update_time)
+                    VALUES (?,'test',?,2,?,?,?,?)""",
+                           (str(index), 1700000000 + 600 * index, path.stat().st_size, str(path), stamp, stamp))
+            # Same-second ZLM file numbers must sort numerically before UUIDs.
+            db.execute("UPDATE record_segments SET file_name='clip_10.ts' WHERE id='0'")
+            db.execute("UPDATE record_segments SET file_name='clip_2.ts',start_time=1700000000 WHERE id='2'")
+            db.commit()
+
+    def wait_status(self, path, status):
+        for _ in range(150):
+            task = self.api(path)
+            if task["status"] == status:
+                return task
+            time.sleep(0.05)
+        self.fail(f"expected {status}, got {task}")
+
+    @unittest.skipUnless(os.getenv("NVR_E2E_BROWSER") == "1", "enable with make e2e-merge")
+    def test_browser_downloads_both_devices(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder) / "persistent data"
+            self.work.mkdir()
+            with self.server(unified=True):
+                pass
+            self.seed()
+            with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+                device = json.loads(db.execute("SELECT value FROM kvs WHERE module='device'").fetchone()[0])
+                device.update(id="other", name="门口")
+                db.execute("INSERT INTO kvs(module,key,sub_key,value) VALUES('device','other','',?)",
+                           (json.dumps(device),))
+                path = self.work / "other.ts"
+                path.write_bytes((self.work / "part '1.ts").read_bytes())
+                db.execute("""INSERT INTO record_segments
+                    (id,stream,start_time,duration,file_size,file_path,create_time,update_time)
+                    SELECT 'other','other',start_time,duration,file_size,?,create_time,update_time
+                    FROM record_segments WHERE id='1'""", (str(path),))
+                db.commit()
+            with self.server(unified=True):
+                subprocess.run(["node", "e2e/merge.live.mjs"], cwd=ROOT / "nvr-dashboard/app",
+                               env=dict(os.environ, TEST_TOKEN=self.token), check=True, timeout=60)
+                self.assertEqual(len(list((self.work / "record-merges").rglob("*.mp4"))), 2)
+                self.assertFalse((self.work / "exports").exists())
+
+    def test_pending_range_survives_restart_and_waits_for_the_tail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            with self.server():
+                pass
+            self.seed()
+            end = int(time.time()) - 1
+            body = dict(device_id="test", file_name="22222", start_time=end-6, end_time=end)
+            with self.server():
+                pending = self.api(TASKS, body)
+                self.assertEqual(pending["status"], "pending")
+                self.assertEqual(pending["segment_ids"], [])
+                path = TASKS + "/" + pending["id"]
+                self.wait_status(path, "waiting")
+                # An unavailable range must not block a later ready job.
+                ready = self.api(TASKS, dict(body, start_time=1700000600, end_time=1700000602))
+                self.wait_status(TASKS + "/" + ready["id"], "completed")
+            with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+                db.execute("UPDATE record_segments SET start_time=?,duration=4 WHERE id='0'", (end-7,))
+                db.commit()
+            with self.server():
+                self.wait_status(path, "waiting")
+                with self.assertRaises(HTTPError) as err:
+                    self.api("/playback/segments/delete", {"ids": ["0"]})
+                err.exception.close()
+            with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+                db.execute("UPDATE record_segments SET start_time=?,duration=4 WHERE id='1'", (end-3,))
+                db.commit()
+            with self.server():
+                completed = self.wait_status(path, "completed")
+                self.assertEqual(completed["segment_ids"], ["0", "1"])
+                self.assertEqual(completed["time_range"], {"start": end-6, "end": end})
+
+    def test_merge(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            with self.server():
+                pass
+            self.seed()
+            # Hold the first job so cancellation and restart are deterministic.
+            shim = self.work / "ffmpeg"
+            shim.write_text("#!/bin/sh\nexec sleep 60\n")
+            shim.chmod(0o755)
+            body = dict(device_id="test", segment_ids=["1", "0"], file_name="合并")
+            with self.server():
+                for ids in [["0"], ["0", "0"], ["0", "missing"]]:
+                    with self.assertRaises(HTTPError) as err:
+                        self.api(TASKS, dict(body, segment_ids=ids))
+                    err.exception.close()
+                task = self.api(TASKS, body)
+                self.assertEqual(task["segment_ids"], ["0", "1"])
+                path = TASKS + "/" + task["id"]
+                self.wait_status(path, "running")
+                queued = TASKS + "/" + self.api(TASKS, body)["id"]
+                self.assertEqual(self.api(queued)["status"], "pending")
+                self.api(queued + "/cancel", {})
+                self.wait_status(queued, "cancelled")
+                with self.assertRaises(HTTPError) as err:
+                    self.api("/playback/segments/delete", {"ids": ["0", "2"]})
+                self.assertIn("合并", json.load(err.exception)["message"])
+                err.exception.close()
+                self.api(path + "/cancel", {})
+                self.wait_status(path, "cancelled")
+                self.api(path + "/retry", {})
+                self.wait_status(path, "running")
+                self.api(path + "/rename", {"file_name": "queued"})
+            shim.unlink()
+            with self.server():
+                task = self.wait_status(path, "completed")
+                self.assertEqual(task["expires_at"] - task["finished_at"], 3600)
+                self.assertEqual(task["progress"], 100)
+                with self.request(path + "/download") as response:
+                    data = response.read()
+                    self.assertEqual(len(data), task["file_size"])
+                    self.assertIn("filename*=UTF-8", response.headers["Content-Disposition"])
+                self.assertEqual(task["file_name"], "queued.mp4")
+                saved = self.work / "exports" / task["id"] / "recording.mp4"
+                original = saved.stat()
+                with self.assertRaises(HTTPError) as err:
+                    self.api(path + "/rename", {"file_name": "../invalid"})
+                err.exception.close()
+                renamed = self.api(path + "/rename", {"file_name": "新名字"})
+                self.assertEqual(renamed, dict(task, file_name="新名字.mp4"))
+                self.assertEqual(saved.stat().st_mtime_ns, original.st_mtime_ns)
+                self.assertEqual(saved.stat().st_ino, original.st_ino)
+                with self.request(path + "/download") as response:
+                    from urllib.parse import unquote
+                    self.assertIn("新名字.mp4", unquote(response.headers["Content-Disposition"]))
+                    self.assertEqual(response.read(), data)
+                output = self.work / "out.mp4"
+                output.write_bytes(data)
+                info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-of", "json",
+                                                           "-show_format", "-show_streams", output]))
+                self.assertAlmostEqual(float(info["format"]["duration"]), 4, delta=0.2)
+                self.assertEqual([s["codec_name"] for s in info["streams"]], ["h264", "aac"])
+                with self.request(path + "/download", headers={"Range": "bytes=32-63"}) as response:
+                    self.assertEqual(response.status, 206)
+                    self.assertEqual(response.read(), data[32:64])
+                with self.assertRaises(HTTPError) as err:
+                    self.request(path + "/download", headers={"Range": f"bytes={len(data)}-"})
+                self.assertEqual(err.exception.code, 416)
+                err.exception.close()
+                bad = self.api(TASKS, dict(body, segment_ids=["0", "2"]))
+                self.assertEqual(bad["segment_ids"], ["2", "0"])
+                failure = self.wait_status(TASKS + "/" + bad["id"], "failed")
+                self.assertIn("分辨率", failure["error_message"])
+                self.api(path + "/delete", {})
+                self.assertFalse((self.work / "exports" / task["id"]).exists())
+                timed = dict(device_id="test", file_name="时间段", start_time=1700000601, end_time=1700000660)
+                for invalid in [dict(timed, end_time=1700000601),
+                                dict(timed, segment_ids=["0", "1"])]:
+                    with self.assertRaises(HTTPError) as err:
+                        self.api(TASKS, invalid)
+                    err.exception.close()
+                expiring = self.api(TASKS, timed)
+                self.assertEqual(expiring["segment_ids"], [])
+                path = TASKS + "/" + expiring["id"]
+                completed = self.wait_status(path, "completed")
+                self.assertEqual(completed["segment_ids"], ["1"])
+                missing = self.api(TASKS, dict(timed, start_time=1700000602))
+                self.wait_status(TASKS + "/" + missing["id"], "failed")
+            # Advance the stored deadline while the server is stopped.
+            with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+                completed["expires_at"] = 1
+                db.execute("UPDATE record_merge_tasks SET expires_at=1, snapshot=? WHERE id=?",
+                           (json.dumps(completed), completed["id"]))
+                db.commit()
+            with self.server():
+                expired = self.wait_status(path, "expired")
+                self.assertIsNone(expired["download_url"])
+                self.assertFalse((self.work / "exports" / completed["id"]).exists())
+                self.assertEqual(len(list(self.work.glob("*.ts"))), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

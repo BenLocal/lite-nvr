@@ -282,6 +282,12 @@ clean:
 clean-frontend:
 	rm -rf $(DASHBOARD_DIR)/dist
 
+.PHONY: e2e-merge
+e2e-merge:
+	$(MAKE) build BUILD_ARGS="-p nvr"
+	cd $(DASHBOARD_DIR) && npm run test:e2e -- playback.spec.ts settings.spec.ts
+	bash -ec 'source scripts/build.sh env >/dev/null; python3 e2e/record_shutdown_test.py; NVR_E2E_BROWSER=1 python3 e2e/record_merge_test.py'
+
 .PHONY: rockchip-e2e-hdmi
 rockchip-e2e-hdmi:
 	test ! -d .cache/rockchip-build.lock

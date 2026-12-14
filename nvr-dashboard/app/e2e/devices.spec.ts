@@ -30,6 +30,8 @@ test('device list supports preview, edit and delete', async ({ page }) => {
   const errors = trackPageErrors(page)
   await seedAuth(page)
 
+  // Fit all columns so a horizontal scroll cannot dismiss the open menu.
+  await page.setViewportSize({ width: 1920, height: 1080 })
   let devices: MockDevice[] = [
     {
       id: 'cam-1',
@@ -111,7 +113,7 @@ test('device list supports preview, edit and delete', async ({ page }) => {
   await page.getByRole('button', { name: '更多操作' }).first().click()
   const editItem = page.getByRole('menuitem', { name: '编辑' })
   await expect(editItem).toBeVisible()
-  await editItem.click({ force: true })
+  await editItem.click()
   await expect(page).toHaveURL(/\/nvr\/device\/cam-1\/edit$/)
   const nameInput = page.locator('input[name="name"]')
   await expect(nameInput).toHaveValue('东门摄像头')
@@ -127,7 +129,7 @@ test('device list supports preview, edit and delete', async ({ page }) => {
   await page.getByRole('button', { name: '更多操作' }).first().click()
   const deleteItem = page.getByRole('menuitem', { name: '删除' })
   await expect(deleteItem).toBeVisible()
-  await deleteItem.click({ force: true })
+  await deleteItem.click()
   await page.getByRole('alertdialog', { name: '删除设备' }).getByRole('button', { name: '删除' }).click()
 
   await expect.poll(() => removedId).toBe('cam-1')
