@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import RecordMergeTasks from './RecordMergeTasks.vue'
+import TimedMergeForm from './TimedMergeForm.vue'
+import { formatDuration, formatFileSize, formatStartTime } from '../utils/playbackFormat'
 import Button from 'primevue/button'
-import Card from 'primevue/card'
+import Select from 'primevue/select'
 import Checkbox from 'primevue/checkbox'
 import Dialog from 'primevue/dialog'
 import Paginator from 'primevue/paginator'
 import Tag from 'primevue/tag'
-import Tab from 'primevue/tab'
-import TabList from 'primevue/tablist'
-import TabPanel from 'primevue/tabpanel'
-import TabPanels from 'primevue/tabpanels'
-import Tabs from 'primevue/tabs'
 import { useConfirm } from 'primevue/useconfirm'
 import {
   buildPlaybackPlaylistUrl,
@@ -35,7 +33,15 @@ type PlaybackMode = 'segment' | 'playlist'
 
 const appToast = useAppToast()
 const confirm = useConfirm()
-const selectedSegmentIds = ref<string[]>([])
+const mergeView = ref<'list' | 'create' | 'range' | null>(null)
+const selectedSegments = ref<PlaybackSegmentItem[]>([])
+const selectedSegmentIds = computed({
+  get: () => selectedSegments.value.map(segment => segment.id),
+  set(ids: string[]) {
+    const known = new Map([...selectedSegments.value, ...pagedSegments.value].map(s => [s.id, s]))
+    selectedSegments.value = ids.flatMap(id => known.get(id) ?? [])
+  },
+})
 
 const loading = ref(false)
 const devices = ref<DevicePlaybackItem[]>([])
@@ -64,10 +70,6 @@ const segmentLoading = ref(false)
 const deviceSegmentsMap = ref<Record<string, PlaybackSegmentItem[]>>({})
 const todayDeviceSegmentsMap = ref<Record<string, PlaybackSegmentItem[]>>({})
 const activeDeviceSegmentsTotal = ref(0)
-
-const totalSegments = computed(() =>
-  devices.value.reduce((total, item) => total + item.segment_count, 0),
-)
 
 const activeDevice = computed(() =>
   devices.value.find((item) => item.device_id === activeDeviceId.value) ?? null,
@@ -156,8 +158,10 @@ onBeforeUnmount(() => {
 })
 
 watch(activeDeviceId, () => {
+  selectedSegments.value = []
   resetPlayback(false)
   pageFirst.value = 0
+  activeDeviceSegmentsTotal.value = 0
   void ensureDeviceSegments(activeDeviceId.value)
 })
 
@@ -203,9 +207,11 @@ async function loadPlayback() {
     })
     devices.value = response.items
     totalDevices.value = response.total
-    const nextActiveId = devices.value.find((item) => item.device_id === activeDeviceId.value)?.device_id
-    activeDeviceId.value = nextActiveId ?? devices.value[0]?.device_id ?? ''
-    await ensureDeviceSegments(activeDeviceId.value)
+    if (activeDevice.value) {
+      await ensureDeviceSegments(activeDeviceId.value)
+    } else {
+      activeDeviceId.value = devices.value[0]?.device_id ?? ''
+    }
   } catch (error) {
     appToast.errorFrom('加载失败', error, '回放列表加载失败')
   } finally {
@@ -213,8 +219,11 @@ async function loadPlayback() {
   }
 }
 
+let segmentRequest = 0
 async function ensureDeviceSegments(deviceId: string) {
+  const request = ++segmentRequest
   if (!deviceId) {
+    segmentLoading.value = false
     return
   }
   segmentLoading.value = true
@@ -223,6 +232,7 @@ async function ensureDeviceSegments(deviceId: string) {
       page: Math.floor(pageFirst.value / pageRows.value) + 1,
       page_size: pageRows.value,
     })
+    if (request !== segmentRequest) return
     deviceSegmentsMap.value = {
       ...deviceSegmentsMap.value,
       [deviceId]: response.items,
@@ -231,7 +241,7 @@ async function ensureDeviceSegments(deviceId: string) {
   } catch (error) {
     appToast.errorFrom('片段加载失败', error, '设备片段加载失败')
   } finally {
-    segmentLoading.value = false
+    if (request === segmentRequest) segmentLoading.value = false
   }
 }
 
@@ -343,35 +353,8 @@ function confirmDeleteAllSegments() {
   })
 }
 
-function formatStartTime(value: number) {
-  return new Date(value * 1000).toLocaleString('zh-CN', { hour12: false })
-}
-
 function formatDateTime(value: string) {
   return new Date(value).toLocaleString('zh-CN', { hour12: false })
-}
-
-function formatDuration(value: number) {
-  const totalSeconds = Math.max(0, Math.round(value))
-  if (totalSeconds >= 60) {
-    const minutes = Math.floor(totalSeconds / 60)
-    const seconds = totalSeconds % 60
-    return `${minutes}m ${seconds}s`
-  }
-  return `${totalSeconds}s`
-}
-
-function formatFileSize(value: number) {
-  if (value >= 1024 * 1024 * 1024) {
-    return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
-  }
-  if (value >= 1024 * 1024) {
-    return `${(value / 1024 / 1024).toFixed(2)} MB`
-  }
-  if (value >= 1024) {
-    return `${(value / 1024).toFixed(2)} KB`
-  }
-  return `${value} B`
 }
 
 function formatVideoInfo(segment: PlaybackSegmentItem) {
@@ -872,198 +855,217 @@ function formatDaySecond(second: number) {
 </script>
 
 <template>
-  <div class="content-section playback-page">
-    <div class="page-header">
-      <div class="header-content">
+  <TimedMergeForm
+    v-if="mergeView === 'range'"
+    :current-device-id="activeDeviceId"
+    @back="mergeView = 'list'"
+  />
+  <RecordMergeTasks
+    v-else-if="mergeView"
+    :creating="mergeView === 'create'"
+    :device="activeDevice"
+    :segments="selectedSegments"
+    @back="mergeView = null"
+    @add="mergeView = 'range'"
+    @created="selectedSegments = []; mergeView = 'list'"
+  />
+  <div v-else class="content-section playback-page">
+    <aside class="device-sidebar">
+      <div class="sidebar-heading">
         <h1 class="page-title">回放</h1>
-        <p class="page-subtitle">按设备查看录制片段，支持时间轴回放</p>
+        <span>{{ totalDevices }} 台设备</span>
       </div>
-      <div class="page-actions">
-        <Tag severity="contrast" :value="`${totalDevices} 设备`" />
-        <Tag severity="secondary" :value="`${totalSegments} 片段`" />
-        <Button icon="pi pi-refresh" severity="secondary" outlined aria-label="刷新" @click="loadPlayback" />
-      </div>
-    </div>
+      <nav v-if="devices.length" class="device-list" aria-label="回放设备">
+        <button
+          v-for="device in devices"
+          :key="device.device_id"
+          type="button"
+          :title="device.device_name"
+          :aria-current="activeDeviceId === device.device_id ? 'true' : undefined"
+          @click="activeDeviceId = device.device_id"
+        >
+          <i class="pi pi-video" aria-hidden="true" />
+          <span class="device-label">{{ device.device_name }}</span>
+          <span class="device-count" :aria-label="`${device.segment_count} 个片段`">{{ device.segment_count }}</span>
+        </button>
+      </nav>
+      <Select
+        v-if="devices.length"
+        v-model="activeDeviceId"
+        class="device-picker"
+        aria-label="回放设备"
+        :options="devices"
+        option-label="device_name"
+        option-value="device_id"
+        size="small"
+      >
+        <template #option="{ option }">{{ option.device_name }}（{{ option.segment_count }}）</template>
+      </Select>
+      <Paginator
+        v-if="totalDevices > devicePageSize"
+        :first="(devicePage - 1) * devicePageSize"
+        :rows="devicePageSize"
+        :total-records="totalDevices"
+        :rows-per-page-options="[12, 24, 48]"
+        template="PrevPageLink CurrentPageReport NextPageLink RowsPerPageDropdown"
+        current-page-report-template="{currentPage} / {totalPages}"
+        class="device-paginator"
+        @page="onDevicePage"
+      />
+    </aside>
 
-    <div v-if="!loading && !devices.length" class="empty-state">
-      <i class="pi pi-video empty-state-icon" />
-      <p class="empty-state-text">暂无设备或录制片段数据</p>
-    </div>
-
-    <Paginator
-      v-if="totalDevices > devicePageSize"
-      :first="(devicePage - 1) * devicePageSize"
-      :rows="devicePageSize"
-      :total-records="totalDevices"
-      :rows-per-page-options="[12, 24, 48]"
-      template="PrevPageLink PageLinks NextPageLink RowsPerPageDropdown"
-      class="device-paginator"
-      @page="onDevicePage"
-    />
-
-    <Tabs
-      v-if="devices.length"
-      v-model:value="activeDeviceId"
-      scrollable
-      class="playback-tabs"
-    >
-      <TabList>
-        <Tab v-for="device in devices" :key="device.device_id" :value="device.device_id">
-          <div class="device-tab">
-            <span class="device-tab-title">{{ device.device_name }}</span>
-            <Tag
-              :severity="device.segment_count > 0 ? 'info' : 'secondary'"
-              :value="String(device.segment_count)"
-            />
+    <section :key="activeDeviceId" class="recordings-pane">
+      <div class="card-header">
+        <div v-if="activeDevice" class="device-info">
+          <div class="device-name">{{ activeDevice.device_name }}</div>
+          <div class="device-meta">
+            <span>{{ activeDevice.device_id }}</span>
+            <span>{{ activeDevice.input_type }}</span>
+            <span>{{ activeDevice.segment_count }} 个片段</span>
           </div>
-        </Tab>
-      </TabList>
-      <TabPanels>
-        <TabPanel v-for="device in devices" :key="device.device_id" :value="device.device_id">
-          <Card class="data-card">
-            <template #header>
-              <div class="card-header">
-                <div class="device-info">
-                  <div class="device-name">{{ device.device_name }}</div>
-                  <div class="device-meta">
-                    <span>{{ device.device_id }}</span>
-                    <span>{{ device.input_type }}</span>
-                  </div>
+        </div>
+        <div class="page-actions">
+          <Button icon="pi pi-list" label="合并任务" severity="secondary" outlined @click="mergeView = 'list'" />
+          <Button icon="pi pi-refresh" severity="secondary" outlined aria-label="刷新" :loading="loading" @click="loadPlayback" />
+        </div>
+      </div>
+
+      <div v-if="!loading && !devices.length" class="empty-state">
+        <i class="pi pi-video empty-state-icon" />
+        <p class="empty-state-text">暂无设备或录制片段数据</p>
+      </div>
+      <template v-if="activeDevice">
+        <div class="segment-actions">
+          <Button
+            icon="pi pi-window-maximize"
+            label="打开回放"
+            text
+            :disabled="!activeSegments.length"
+            @click="openPlaylistPlayback()"
+          />
+          <span class="segment-actions-spacer" />
+          <Button
+            v-if="activeDevice && selectedSegments.length"
+            :label="`合并选中 (${selectedSegments.length})`"
+            icon="pi pi-clone"
+            :disabled="selectedSegments.length < 2"
+            @click="mergeView = 'create'"
+          />
+          <Button
+            v-if="selectedSegmentIds.length"
+            :label="`删除选中 (${selectedSegmentIds.length})`"
+            icon="pi pi-trash"
+            text
+            severity="danger"
+            @click="confirmDeleteSelectedSegments"
+          />
+          <Button
+            label="全部删除"
+            icon="pi pi-trash"
+            text
+            severity="danger"
+            :disabled="!activeSegments.length"
+            @click="confirmDeleteAllSegments"
+          />
+        </div>
+
+        <div v-if="segmentLoading" class="segment-empty">
+          <i class="pi pi-spin pi-spinner" />
+          <span>录制片段加载中...</span>
+        </div>
+
+        <div v-else-if="!activeSegments.length" class="segment-empty">
+          <i class="pi pi-video" />
+          <span>当前设备暂无录制片段</span>
+        </div>
+
+        <div v-else class="segment-grid">
+          <article
+            v-for="segment in pagedSegments"
+            :key="segment.id"
+            class="segment-card"
+            :class="{
+              'segment-card-active': currentSegmentId === segment.id,
+              'segment-card-selected': selectedSegmentIds.includes(segment.id),
+            }"
+          >
+            <label class="segment-select" @click.stop>
+              <Checkbox
+                v-model="selectedSegmentIds"
+                :value="segment.id"
+                :input-id="`seg-sel-${segment.id}`"
+              />
+            </label>
+            <button
+              type="button"
+              class="segment-preview"
+              @click="playSegment(segment, 0, true)"
+            >
+              <div class="segment-preview-placeholder">
+                <i class="pi pi-video segment-preview-placeholder-icon" />
+                <span class="segment-preview-placeholder-text">{{ formatStartTime(segment.start_time) }}</span>
+              </div>
+              <span class="segment-duration-badge">{{ formatDuration(segment.duration) }}</span>
+              <span class="segment-preview-overlay">
+                <i class="pi pi-play-circle" />
+                <span>播放片段</span>
+              </span>
+            </button>
+
+            <div class="segment-card-body">
+              <div class="segment-file-name" :title="segment.file_name">{{ segment.file_name }}</div>
+              <div class="segment-range">{{ formatSegmentRange(segment) }}</div>
+
+              <div class="segment-metrics">
+                <div class="segment-metric">
+                  <span class="segment-metric-label">时长</span>
+                  <span>{{ formatDuration(segment.duration) }}</span>
                 </div>
-                <Tag
-                  :severity="activeDevice?.segment_count ? 'info' : 'secondary'"
-                  :value="`${activeDevice?.segment_count ?? 0} 个片段`"
-                />
+                <div class="segment-metric">
+                  <span class="segment-metric-label">大小</span>
+                  <span>{{ formatFileSize(segment.file_size) }}</span>
+                </div>
               </div>
-            </template>
-            <template #content>
-              <div class="segment-actions">
+
+              <div class="segment-card-actions">
                 <Button
-                  icon="pi pi-window-maximize"
-                  label="打开回放"
-                  text
-                  :disabled="!activeSegments.length"
-                  @click="openPlaylistPlayback()"
+                  icon="pi pi-play"
+                  label="播放"
+                  size="small"
+                  @click="playSegment(segment, 0, true)"
                 />
-                <span class="segment-actions-spacer" />
                 <Button
-                  v-if="selectedSegmentIds.length"
-                  :label="`删除选中 (${selectedSegmentIds.length})`"
+                  icon="pi pi-info-circle"
+                  label="详情"
+                  text
+                  size="small"
+                  @click="openDetail(segment)"
+                />
+                <Button
                   icon="pi pi-trash"
+                  label="删除"
                   text
+                  size="small"
                   severity="danger"
-                  @click="confirmDeleteSelectedSegments"
-                />
-                <Button
-                  label="全部删除"
-                  icon="pi pi-trash"
-                  text
-                  severity="danger"
-                  :disabled="!activeSegments.length"
-                  @click="confirmDeleteAllSegments"
+                  @click="confirmDeleteSegment(segment)"
                 />
               </div>
+            </div>
+          </article>
+        </div>
 
-              <div v-if="segmentLoading" class="segment-empty">
-                <i class="pi pi-spin pi-spinner" />
-                <span>录制片段加载中...</span>
-              </div>
-
-              <div v-else-if="!activeSegments.length" class="segment-empty">
-                <i class="pi pi-video" />
-                <span>当前设备暂无录制片段</span>
-              </div>
-
-              <div v-else class="segment-grid">
-                <article
-                  v-for="segment in pagedSegments"
-                  :key="segment.id"
-                  class="segment-card"
-                  :class="{
-                    'segment-card-active': currentSegmentId === segment.id,
-                    'segment-card-selected': selectedSegmentIds.includes(segment.id),
-                  }"
-                >
-                  <label class="segment-select" @click.stop>
-                    <Checkbox
-                      v-model="selectedSegmentIds"
-                      :value="segment.id"
-                      :input-id="`seg-sel-${segment.id}`"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    class="segment-preview"
-                    @click="playSegment(segment, 0, true)"
-                  >
-                    <div class="segment-preview-placeholder">
-                      <i class="pi pi-video segment-preview-placeholder-icon" />
-                      <span class="segment-preview-placeholder-text">{{ formatStartTime(segment.start_time) }}</span>
-                    </div>
-                    <span class="segment-duration-badge">{{ formatDuration(segment.duration) }}</span>
-                    <span class="segment-preview-overlay">
-                      <i class="pi pi-play-circle" />
-                      <span>播放片段</span>
-                    </span>
-                  </button>
-
-                  <div class="segment-card-body">
-                    <div class="segment-file-name" :title="segment.file_name">{{ segment.file_name }}</div>
-                    <div class="segment-range">{{ formatSegmentRange(segment) }}</div>
-
-                    <div class="segment-metrics">
-                      <div class="segment-metric">
-                        <span class="segment-metric-label">时长</span>
-                        <span>{{ formatDuration(segment.duration) }}</span>
-                      </div>
-                      <div class="segment-metric">
-                        <span class="segment-metric-label">大小</span>
-                        <span>{{ formatFileSize(segment.file_size) }}</span>
-                      </div>
-                    </div>
-
-                    <div class="segment-card-actions">
-                      <Button
-                        icon="pi pi-play"
-                        label="播放"
-                        size="small"
-                        @click="playSegment(segment, 0, true)"
-                      />
-                      <Button
-                        icon="pi pi-info-circle"
-                        label="详情"
-                        text
-                        size="small"
-                        @click="openDetail(segment)"
-                      />
-                      <Button
-                        icon="pi pi-trash"
-                        label="删除"
-                        text
-                        size="small"
-                        severity="danger"
-                        @click="confirmDeleteSegment(segment)"
-                      />
-                    </div>
-                  </div>
-                </article>
-              </div>
-
-                <Paginator
-                  v-if="activeDeviceSegmentsTotal > pageRows"
-                  :first="pageFirst"
-                  :rows="pageRows"
-                  :total-records="activeDeviceSegmentsTotal"
-                  :rows-per-page-options="[8, 12, 24]"
-                  template="PrevPageLink PageLinks NextPageLink RowsPerPageDropdown"
-                  class="segment-paginator"
-                  @page="onPage"
-                />
-              </template>
-            </Card>
-          </TabPanel>
-        </TabPanels>
-      </Tabs>
+        <Paginator
+          v-if="activeDeviceSegmentsTotal > pageRows"
+          :first="pageFirst"
+          :rows="pageRows"
+          :total-records="activeDeviceSegmentsTotal"
+          :rows-per-page-options="[8, 12, 24]"
+          template="PrevPageLink PageLinks NextPageLink RowsPerPageDropdown"
+          class="segment-paginator"
+          @page="onPage"
+        />
+      </template>
+    </section>
 
     <Dialog
       v-model:visible="playbackVisible"
@@ -1246,101 +1248,117 @@ function formatDaySecond(second: number) {
 </template>
 
 <style scoped>
-/* Page-specific styles - matching DashboardView style */
-
-.data-card {
-  animation: slide-up 0.5s ease-out 0.15s backwards;
-}
-
-.playback-tabs {
-  animation: slide-up 0.5s ease-out 0.15s backwards;
-}
-
-:deep(.playback-tabs.p-tabs) {
+.playback-page {
+  display: grid;
+  grid-template-columns: 13.375rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  border: 1px solid rgb(148 163 184 / 15%);
+  border-radius: 0.75rem;
   overflow: hidden;
-  background:
-    radial-gradient(circle at 8% 0%, rgb(59 130 246 / 12%), transparent 28rem),
-    rgb(15 23 42 / 40%);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgb(148 163 184 / 10%);
-  border-radius: 0.875rem;
-  box-shadow: 0 4px 12px rgb(0 0 0 / 20%);
+  background: rgb(15 23 42 / 32%);
 }
 
-:deep(.playback-tabs .p-tablist) {
-  background: linear-gradient(180deg, rgb(30 41 59 / 52%), rgb(15 23 42 / 36%));
-  border-color: rgb(148 163 184 / 10%);
+.device-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0.75rem;
+  background: rgb(15 23 42 / 55%);
+  border-right: 1px solid rgb(148 163 184 / 15%);
 }
 
-:deep(.playback-tabs .p-tablist-content),
-:deep(.playback-tabs .p-tablist-tab-list) {
-  background: transparent;
-}
-
-:deep(.playback-tabs .p-tab) {
-  color: #94a3b8;
-  background: transparent;
-  border-color: transparent;
-  transition:
-    color 0.16s ease,
-    background 0.16s ease,
-    border-color 0.16s ease;
-}
-
-:deep(.playback-tabs .p-tab:hover) {
-  color: #dbeafe;
-  background: rgb(59 130 246 / 10%);
-}
-
-:deep(.playback-tabs .p-tab.p-tab-active) {
-  color: #60a5fa;
-  background: rgb(59 130 246 / 14%);
-  border-color: #3b82f6;
-}
-
-:deep(.playback-tabs .p-tablist-active-bar) {
-  background: #3b82f6;
-  box-shadow: 0 0 12px rgb(59 130 246 / 50%);
-}
-
-:deep(.playback-tabs .p-tablist-prev-button),
-:deep(.playback-tabs .p-tablist-next-button) {
-  color: #94a3b8;
-  background: rgb(15 23 42 / 72%);
-  border: 1px solid rgb(148 163 184 / 10%);
-}
-
-:deep(.playback-tabs .p-tablist-prev-button:hover),
-:deep(.playback-tabs .p-tablist-next-button:hover) {
-  color: #e2e8f0;
-  background: rgb(148 163 184 / 12%);
-}
-
-:deep(.playback-tabs .p-tabpanels) {
-  padding: 1rem;
-  color: #e2e8f0;
-  background: transparent;
-}
-
-:deep(.playback-tabs .p-tabpanel) {
-  background: transparent;
-}
-
-.device-tab {
-  display: inline-flex;
+.sidebar-heading {
+  display: flex;
   align-items: center;
-  gap: 0.5rem;
-  max-width: 16rem;
+  justify-content: space-between;
+  margin: 0.5rem 0.625rem 1rem;
+  color: #94a3b8;
+  font-size: 0.75rem;
 }
 
-.device-tab-title {
-  max-width: 12rem;
+.sidebar-heading h1 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.device-list {
+  display: grid;
+  gap: 0.125rem;
+  overflow-y: auto;
+}
+
+.device-list button {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: #94a3b8;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.device-list button:hover {
+  background: rgb(148 163 184 / 10%);
+  color: #e2e8f0;
+}
+
+.device-list button[aria-current] {
+  background: rgb(56 189 248 / 13%);
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.device-list button[aria-current] i {
+  color: #38bdf8;
+}
+
+.device-list button:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: -2px;
+}
+
+.device-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.device-count {
+  margin-left: auto;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.device-sidebar .device-picker {
+  display: none;
+}
+
+.device-paginator {
+  margin-top: auto;
+  padding-top: 0.5rem;
+}
+
+.device-paginator :deep(.p-paginator) {
+  padding: 0;
+  background: transparent;
+}
+
+.recordings-pane {
+  overflow-y: auto;
+  min-width: 0;
+  padding: 1.75rem;
+}
+
 .card-header {
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -1350,7 +1368,8 @@ function formatDaySecond(second: number) {
 }
 
 .device-info {
-  flex: 1;
+  flex: 1 1 12rem;
+  overflow-wrap: anywhere;
 }
 
 .device-name {
@@ -1369,6 +1388,7 @@ function formatDaySecond(second: number) {
 }
 
 .segment-actions {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 0.25rem;
@@ -1381,7 +1401,7 @@ function formatDaySecond(second: number) {
 
 .segment-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr));
   gap: 1rem;
 }
 
@@ -1905,23 +1925,60 @@ function formatDaySecond(second: number) {
 }
 
 @media (width <= 768px) {
-  .page-header,
-  .page-actions,
+  .playback-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .device-sidebar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.5rem;
+    border-right: 0;
+    border-bottom: 1px solid rgb(148 163 184 / 15%);
+  }
+
+  .sidebar-heading {
+    margin: 0 0.25rem;
+  }
+
+  .device-list,
+  .sidebar-heading span {
+    display: none;
+  }
+
+  .device-sidebar .device-picker {
+    display: inline-flex;
+    justify-self: end;
+    max-width: 100%;
+    min-width: min(9rem, 100%);
+  }
+
+  .device-paginator {
+    grid-column: 1 / -1;
+  }
+
+  .recordings-pane {
+    padding: 1rem;
+  }
+
+  .page-actions {
+    width: auto;
+    flex-direction: row;
+    align-items: center;
+  }
+
   .timeline-header,
   .timeline-stats,
   .segment-player-footer,
-  .segment-card-actions,
   .detail-grid {
     display: flex;
     flex-direction: column;
   }
 
-  .page-actions {
-    align-items: stretch;
-  }
-
-  .segment-metrics {
-    grid-template-columns: 1fr;
+  .segment-card-actions {
+    flex-wrap: wrap;
   }
 
   .detail-grid {

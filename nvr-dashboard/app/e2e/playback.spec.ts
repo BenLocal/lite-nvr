@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { okJson, seedAuth, trackPageErrors } from './helpers'
+import { errJson, okJson, seedAuth, trackPageErrors } from './helpers'
 
 test('playback shows empty state when no recorded devices exist', async ({ page }) => {
   const errors = trackPageErrors(page)
@@ -99,7 +99,8 @@ test('playback lists segments, shows detail dialog and deletes a segment', async
   })
 
   await page.goto('/nvr/playback')
-  await expect(page.getByRole('tab', { name: /走廊摄像头/ })).toBeVisible()
+  const camera = page.getByRole('navigation', { name: '回放设备' }).getByRole('button', { name: /走廊摄像头/ })
+  await expect(camera).toHaveAttribute('aria-current', 'true')
   await expect(page.locator('.segment-card')).toHaveCount(2)
   await expect(page.getByText('cam1_0001.ts')).toBeVisible()
   await expect(page.getByText('cam1_0002.ts')).toBeVisible()
@@ -127,4 +128,72 @@ test('playback lists segments, shows detail dialog and deletes a segment', async
   await expect(page.locator('.segment-card')).toHaveCount(1)
   await expect(page.getByText('cam1_0002.ts')).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+test.describe('timed merge', () => {
+  test.use({ timezoneId: 'Asia/Shanghai' })
+
+  test('keeps the active camera, selects every page, and retries only failed submissions', async ({ page }) => {
+    const errors = trackPageErrors(page)
+    await seedAuth(page)
+    const cameras = Array.from({ length: 101 }, (_, i) => ({
+      device_id: `cam-${i}`, device_name: `摄像头 ${i}`, input_type: 'rtsp', segment_count: 2,
+    }))
+    await page.route('**/api/playback/device/list*', route => {
+      const params = new URL(route.request().url()).searchParams
+      const current = Number(params.get('page'))
+      const size = Number(params.get('page_size'))
+      const items = cameras.slice((current - 1) * size, current * size)
+      return route.fulfill({ json: okJson({ items, total: cameras.length, page: current, page_size: size }) })
+    })
+    await page.route('**/api/playback/device/*/segments*', route =>
+      route.fulfill({ json: okJson({ items: [], total: 0, page: 1, page_size: 8 }) }),
+    )
+    const submitted: string[] = []
+    const tasks = '/api/playback/merge/tasks'
+    await page.route(`**${tasks}`, route => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: okJson([]) })
+      const body = route.request().postDataJSON()
+      submitted.push(body.device_id)
+      if (body.device_id === 'cam-100' && submitted.length === cameras.length) {
+        return route.fulfill({ status: 500, json: errJson('设备不存在') })
+      }
+      return route.fulfill({ json: okJson({ id: body.device_id }) })
+    })
+
+    await page.goto('/nvr/playback')
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await page.getByRole('navigation', { name: '回放设备' }).getByRole('button').nth(1).click()
+    await button('合并任务').click()
+    await button('新增任务').click()
+    await expect(page.getByText('设备（已选 1 台）')).toBeVisible()
+    await expect(page.locator('.p-multiselect')).toHaveText('摄像头 1')
+    await button('全选').click()
+    await expect(page.getByText('设备（已选 101 台）')).toBeVisible()
+    await button('取消全选').click()
+    await expect(page.getByText('设备（已选 0 台）')).toBeVisible()
+    await page.getByLabel('名称', { exact: true }).fill('夜间录像')
+    await page.getByLabel('开始时间').fill('2026-12-14T23:59:59')
+    await page.getByLabel('结束时间').fill('2026-12-15T00:00:05')
+    await expect(button('创建任务')).toBeDisabled()
+    await button('全选').click()
+    await page.getByLabel('结束时间').fill('2026-12-14T23:59:59')
+    await expect(button('创建任务')).toBeDisabled()
+    await expect(page.getByRole('alert')).toContainText('结束时间必须晚于开始时间')
+    await page.getByLabel('结束时间').fill('2026-12-15T00:00:05')
+    const first = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(tasks))
+    await button('创建任务').click()
+    expect((await first).postDataJSON()).toEqual({
+      device_id: 'cam-0', file_name: '夜间录像_摄像头 0.mp4',
+      start_time: Date.parse('2026-12-14T23:59:59+08:00') / 1000,
+      end_time: Date.parse('2026-12-15T00:00:05+08:00') / 1000,
+    })
+    await expect(page.getByText('摄像头 100 · 设备不存在')).toBeVisible({ timeout: 15000 })
+    expect(submitted).toEqual(cameras.map(camera => camera.device_id))
+    await expect(page.getByText('设备（已选 1 台）')).toBeVisible()
+    await button('创建任务').click()
+    await expect(page.getByRole('heading', { name: '合并任务', exact: true })).toBeVisible()
+    expect(submitted.slice(101)).toEqual(['cam-100'])
+    expect(errors).toEqual([])
+  })
 })

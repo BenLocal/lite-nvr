@@ -117,3 +117,55 @@ export function buildPlaybackSegmentPlaylistUrl(id: string) {
 export function buildPlaybackPlaylistUrl(deviceId: string) {
   return withAuthToken(`/api/playback/playlist/${encodeURIComponent(deviceId)}`)
 }
+
+export interface MergeTask {
+  id: string
+  device_id: string
+  device_name: string
+  time_range?: { start: number; end: number } | null
+  segment_ids: string[]
+  file_name: string
+  file_size: number
+  duration: number
+  progress: number
+  status: 'pending' | 'waiting' | 'running' | 'completed' | 'failed' | 'cancelled' | 'expired'
+  error_message: string | null
+  created_at: number
+  expires_at: number | null
+  download_url: string | null
+}
+
+const mergePath = '/playback/merge/tasks'
+
+export function listMergeTasks() {
+  return request<MergeTask[]>(mergePath)
+}
+
+export function createMergeTask(deviceId: string, ids: string[], name: string) {
+  return request<MergeTask>(mergePath, {
+    method: 'POST',
+    body: { device_id: deviceId, segment_ids: ids, file_name: name },
+  })
+}
+
+export function createTimedMergeTask(deviceId: string, name: string, start: number, end: number) {
+  return request<MergeTask>(mergePath, {
+    method: 'POST',
+    body: { device_id: deviceId, file_name: name, start_time: start, end_time: end },
+  })
+}
+
+export function renameMergeTask(id: string, name: string) {
+  return request<MergeTask>(`${mergePath}/${encodeURIComponent(id)}/rename`, {
+    method: 'POST',
+    body: { file_name: name },
+  })
+}
+
+export function updateMergeTask(id: string, action: 'cancel' | 'retry' | 'delete') {
+  return request(`${mergePath}/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
+}
+
+export function mergeDownloadUrl(id: string) {
+  return withAuthToken(`/api${mergePath}/${encodeURIComponent(id)}/download`)
+}
