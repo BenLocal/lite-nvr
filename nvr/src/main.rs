@@ -44,14 +44,14 @@ fn init_logging() {
         .init();
 }
 
-fn main() -> ! {
+fn main() {
     #[cfg(feature = "rockchip")]
     nvr_rkllm::run_worker_if_requested();
     run()
 }
 
 #[tokio::main]
-async fn run() -> ! {
+async fn run() {
     init_logging();
     ffmpeg_bus::init().expect("ffmpeg_bus init");
 
@@ -125,8 +125,8 @@ async fn run() -> ! {
         }
     }
 
-    // Graceful shutdown. `std::process::exit` runs ZLM/ffmpeg C static
-    // destructors immediately; if a media thread is still writing into ZLM at
+    // Process exit runs ZLM/ffmpeg C static destructors.
+    // If a media thread is still writing into ZLM at
     // that moment it touches freed memory and segfaults. So first stop every
     // producer that feeds ffmpeg/ZLM (director programs, compositor programs,
     // mixer buses, GB pulls, device pipes) and let their threads unwind, THEN
@@ -159,12 +159,8 @@ async fn run() -> ! {
         .await
         .is_err()
     {
-        log::warn!("shutdown: media teardown timed out; exiting anyway");
+        log::warn!("shutdown: media teardown timed out; forcing exit");
+        std::process::exit(1);
     }
-    // Brief settle for any in-flight ZLM writes/callbacks to drain before the
-    // C runtime is torn down.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     log::info!("shutdown complete");
-
-    std::process::exit(0);
 }
