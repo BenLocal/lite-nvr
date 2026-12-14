@@ -197,6 +197,7 @@ class RepoInvariantsTest(unittest.TestCase):
             "crate::compositor::shutdown().await",
             "crate::audiomixer::shutdown().await",
             "crate::gb::shutdown().await",
+            "storage_worker.await",
             "merge_worker.await",
         ):
             idx_prod = teardown_block.find(producer)

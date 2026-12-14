@@ -8,14 +8,14 @@
 
 - 开关：设备的 `record` 字段就是 ZLM `Media` 的 `hls_enabled`。录像依赖的正是 ZLM 产出的 HLS 分片；直播预览走 FLV，与 HLS 无关，所以关掉 HLS 就等于关掉录像。
 - 分段：ZLM 全局设置 `hls.segDur=60`、`hls.broadcastRecordTs=1`，每产出一个 `.ts` 分片触发一次 `on_record_ts`。
-- 归档：`persist_record_ts` 把 ZLM 的分片**复制**（不是移动）到 `<record_dir>/<stream>/<file_name>`。指定统一数据目录时使用其下的 `records/`，否则 `record_dir` 由 `NVR_RECORD_DIR` 指定，默认为 `<cwd>/data/records`。随后对归档文件执行 ffprobe 取编码和分辨率，并按 `file_path` upsert 到 `record_segments`。
+- 归档：`persist_record_ts` 把 ZLM 的分片**复制**（不是移动）到 `<record_dir>/<stream>/<file_name>`。指定统一数据目录时使用其下的 `records/`，否则归档目录为 `<cwd>/data/records`。随后对归档文件执行 ffprobe 取编码和分辨率，并按 `file_path` upsert 到 `record_segments`。
 - 元数据语义：`start_time` 是 ZLM 给出的 epoch **秒**；`file_size` 取 ZLM 上报值与归档文件实际大小中较大的那个；`stream` 等于设备 id，回放和外送都按它分组。
 - 回放：
   - 列表和播放列表会过滤掉文件已不存在的记录（只打 warn，不删行）。
   - 单段播放列表是一个只含一条 `#EXTINF` 的 VOD 播放列表，拖动进度依靠 `/segment/{id}` 支持的 Range 请求。
   - 设备当日播放列表按**本地时区**划分日界。每两个分片之间都要插入 `#EXT-X-DISCONTINUITY`：每次 ZLM 重新推流 PTS 都会归零，相邻分片的时间戳会重叠，不插的话 hls.js 拼接失败，整天的播放列表都播不下去。
 
-## 二、保留（`nvr/src/cleanup.rs`）
+## 二、保留（`nvr/src/cleanup/mod.rs`）
 
 - 策略存在 KV 的 `record_cleanup` 中，可以在 Settings 页修改。**默认关闭**。规则依次执行：先删掉 `create_time` 早于 `max_age_days` 天的记录；如果设置了 `max_total_gb`，再从最旧的开始删，直到总量低于上限。时间比较用 `julianday` 归一化 RFC3339 与 SQLite 时间格式。先删文件，再批量删除成功项的数据库行；文件已不存在也算成功，其他删除失败保留记录供下轮重试，不计入释放空间。回放的单条、批量及按设备删除沿用相同规则，部分失败返回既有 HTTP 500 错误体。
 - 执行周期每轮从配置里重新读取，改配置不需要重启；首轮延迟 30 秒，避免和启动过程争抢资源。
@@ -61,3 +61,10 @@
 - 未指定统一目录时，合并文件位于 `NVR_MERGE_DIR`（默认 `<cwd>/data/record-merges`）。`NVR_MERGE_TTL_HOURS` 指定完成后保留的正整数小时数，默认 24。到期停止下载，每 30 秒清理文件，保留已过期任务记录。删除任务不删除源录像。
 
 运行 `make e2e-merge` 验证关停入库、重启恢复和真实浏览器多设备下载。需要安装前端依赖、Playwright Chromium、FFmpeg、ffprobe，并释放本机 NVR 和 ZLM 端口。可用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome。
+
+
+## 六、专用存储目录
+
+- 新增持久化数据时，从 `config().data_dir()` 取得根目录，先在 `nvr/src/storage/mod.rs` 的 `managed` 登记文件布局，并在 `storage_test.rs` 增加保留测试。旧版本不认识新格式，回退前先关闭目录清理。
+- `NVR_STORAGE_CLEANUP=1` 只用于专用目录。启动及每小时直接删除未登记的普通文件。目录清理与录制保留策略独立，归档复制和入库之间存在时间差，因此按格式保留 TS 文件。
+- `GET /api/system/storage?path=records` 按相对路径列出一层文件，拒绝上级目录、绝对路径和符号链接。下载使用已有的鉴权接口。

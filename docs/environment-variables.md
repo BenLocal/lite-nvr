@@ -1,6 +1,10 @@
 # 环境变量配置
 
-本文按 2026-11-11 的代码整理项目直接读取的环境变量、启动脚本配置和常用 Makefile 参数。默认值指未设置变量时的代码行为；运行平台、启动脚本或已有环境可能提供其他值。不包含 Cargo、Node.js 和第三方库的全部通用环境变量。
+本文整理 LiteNVR 直接读取的环境变量、启动脚本配置和常用 Makefile 参数。表中默认值指未设置变量时的行为。安装包和容器可能另外提供配置。
+
+- [启动方式](#如何配置) · [RK3588 部署示例](#rk3588-部署示例) · [存储目录与清理](#存储目录与清理)
+- [端口与媒体](#录像端口与媒体) · [语音与检测](#asr检测与语音合成) · [板端 LLM](#rockchip-板端-llm) · [GB28181](#gb28181-上级平台)
+- [运行库](#原生运行库与构建依赖) · [构建与打包](#编译与交叉打包参数) · [集成测试](#集成测试与模拟设备)
 
 ## 如何配置
 
@@ -9,13 +13,13 @@
 仓库根目录的 `.env` 由 Makefile 和 `scripts/build.sh` 加载。可在本机 `.env` 中配置：
 
 ```dotenv
-NVR_RECORD_DIR=/mnt/data/nvr/records
+NVR_DATA_DIR=/mnt/data/nvr/records
 NVR_ZLM_RTSP_PORT=8556
 NVR_ZLM_RTMP_PORT=8557
 RUST_LOG=info
 ```
 
-然后运行 `make run`。Makefile 命令行参数可以覆盖文件中的同名 Make 变量，例如 `make run NVR_RECORD_DIR=/mnt/archive`。不要假定 shell 中的值一定覆盖 `.env`；Makefile 的文件赋值及构建脚本的 `source` 都可能覆盖已有值。
+然后运行 `make run`。Makefile 命令行参数可以覆盖文件中的同名 Make 变量，例如 `make run NVR_DATA_DIR=/mnt/archive`。不要假定 shell 中的值一定覆盖 `.env`；Makefile 的文件赋值及构建脚本的 `source` 都可能覆盖已有值。
 
 直接执行 `cargo run` 或二进制不会自动读取根目录 `.env`，需显式导出：
 
@@ -23,7 +27,7 @@ RUST_LOG=info
 set -a
 . ./.env
 set +a
-make run
+cargo run -p nvr
 ```
 
 `.env` 内容应同时兼容 Makefile 赋值和 shell 赋值。简单路径直接写 `KEY=value`；复杂引号、包含空格的值建议通过 shell 单独导出，并避免在 `.env` 中重复定义。账号、密码和 token 只写入未入库的本地文件。
@@ -33,14 +37,14 @@ make run
 可以在安装目录执行：
 
 ```bash
-NVR_RECORD_DIR=/mnt/data/nvr/records ./start.sh
+./start.sh run --data-dir /mnt/data/nvr/records
 ```
 
 当前 [通用启动脚本](../packaging/common/start.sh) 还支持安装目录下的 `nvr.env`。已有进程环境优先，文件只为未设置的变量补默认值：
 
 ```dotenv
 # 与 start.sh 放在同一目录
-NVR_RECORD_DIR=/mnt/data/nvr/records
+NVR_DATA_DIR=/mnt/data/nvr/records
 NVR_ZLM_RTSP_PORT=8556
 NVR_ZLM_RTMP_PORT=8557
 ```
@@ -49,24 +53,68 @@ NVR_ZLM_RTMP_PORT=8557
 
 ### Docker 运行
 
-环境变量中的目录指容器内路径，另用挂载对应到宿主机。例如在现有 `docker run` 参数中增加：
+挂载已经存在的**父目录**，由 NVR 启动时创建数据目录及其子目录。下面的参数可加入使用安装包启动脚本的 `docker run` 命令。宿主机只需提供可写的 `/mnt/data/nvr`，无需提前创建 `records`。
 
 ```bash
--e NVR_RECORD_DIR=/records \
---mount type=bind,src=/mnt/data/nvr/records,dst=/records
+-e NVR_DATA_DIR=/mnt/data/nvr/records \
+--mount type=bind,src=/mnt/data/nvr,dst=/mnt/data/nvr
 ```
 
-先创建宿主机目录并确认写权限。仅设置变量不会自动建立宿主机挂载。修改容器环境需要重新创建容器，普通 `docker restart` 不会更新其创建时的环境。
+只设置环境变量不会挂载宿主机目录。修改 Docker 创建时的环境变量或挂载配置需要重建容器。修改安装包的 `nvr.env` 后重启服务即可生效，前提是进程环境没有覆盖对应变量。
 
-运行参数通常在启动或模型首次加载时读取、缓存。修改后应重启 NVR；通过 `./start.sh restart` 重启时也要传入所需变量，或保存在该版本支持的 `nvr.env` 中。
+### RK3588 部署示例
 
-## 录像、端口与媒体
+板端通过 Docker 传入 `NVR_DATA_DIR=/mnt/data/nvr/records`，父目录的挂载方式与上例相同。容器内的 `/opt/runtime.sh` 继承该变量，并设置清理开关和端口。
 
-来源：[NVR 配置](../nvr/src/config.rs)、[ZLM 服务](../nvr/src/zlm/server.rs)、[编码队列](../crates/ffmpeg-bus/src/encoder.rs)、[硬解选择](../crates/ffmpeg-bus/src/hw.rs)、[DMABUF 采集](../crates/ffmpeg-bus/src/v4l2_dmabuf.rs)。
+```sh
+export NVR_STORAGE_CLEANUP=1
+export NVR_ZLM_RTSP_PORT=8556
+export NVR_ZLM_RTMP_PORT=8557
+exec /opt/package/start.sh run
+```
+
+NVR 在首个设备开始录制前创建缺失的数据目录和归档目录。目录创建失败时进程会记录路径和错误并退出。
+
+主机与容器的路径相同，可在 [设置 → 存储目录](http://192.168.1.13:18080/nvr/settings) 核对。当前数据库是 `/mnt/data/nvr/records/nvr.db`，归档分片放在 `/mnt/data/nvr/records/records/`，合并文件放在 `/mnt/data/nvr/records/record-merges/`。
+
+## 存储目录与清理
+
+**开启自动清理会永久删除无关文件。不要将共享盘根目录、已有资料目录或备份目录用作自动清理的目标。** 新部署保持默认关闭即可验证录像写入。
 
 | 变量 | 默认值 | 作用和取值 |
 | --- | --- | --- |
-| `NVR_RECORD_DIR` | `<当前工作目录>/data/records` | 录像归档根目录。去除首尾空白，空值按未设置处理；建议使用绝对路径。目录自动创建，运行用户需有写权限 |
+| `NVR_DATA_DIR` | 未设置 | 统一保存数据库、归档、合并文件及直播 HLS。启动参数 `--data-dir DIR` 优先。指定统一目录后，单独设置的合并路径不生效 |
+| `NVR_HOST_DATA_DIR` | 未设置 | 在设置页显示对应的宿主机路径，实际挂载由容器配置决定 |
+| `NVR_STORAGE_CLEANUP` | 关闭 | 仅在统一目录下设为 `1` 生效。启动时及每小时直接删除不符合 LiteNVR 文件布局的普通文件。仅限专用目录，切勿用于共享目录 |
+| `NVR_MERGE_DIR` | `<当前工作目录>/data/record-merges` | 未指定统一目录时的 MP4 合并输出目录 |
+| `NVR_MERGE_TTL_HOURS` | `24` | 合并完成后的下载保留小时数，取正整数 |
+
+### 路径优先级
+
+1. `./nvr --data-dir DIR` 或 `./start.sh run --data-dir DIR` 优先。
+2. 未传命令行参数时使用非空的 `NVR_DATA_DIR`。建议使用绝对路径，安装包脚本会先切换到安装目录。
+3. 两者都未设置时，数据库位于工作目录的 `nvr.db`，录像放在工作目录的 `data/records/`，合并目录可通过 `NVR_MERGE_DIR` 指定。此时专用目录清理不运行。
+
+| 统一目录内的位置 | 用途 | 清理方式 |
+| --- | --- | --- |
+| `nvr.db` 和对应的 WAL、SHM、journal 文件 | 用户、设备、设置、录像索引、任务等 | 由数据库管理 |
+| `records/<设备 ID>/...` | 归档 TS 分片 | 按「设置 → 录制清理」的保留天数及容量策略处理 |
+| `record-merges/<任务 UUID>/` | 合并过程文件和最终的 `recording.mp4` | 合并完成后按 `NVR_MERGE_TTL_HOURS` 到期，删除任务不影响原始录像 |
+| `www/` | ZLM 直播 HLS 分片和播放列表 | 由 ZLM 维护 |
+| `nvr.log`、`nvr.log.prev` | 安装包后台方式启动的日志 | `./start.sh start` 启动时轮换，前台模式输出至终端 |
+
+目录清理独立于录像保留和合并到期策略。它按[文件布局](../nvr/src/storage/mod.rs)识别文件，保留符合布局但尚未入库的 TS 分片，跳过符号链接和其他文件系统。新增持久化文件类型时，先登记布局并补上保留测试。
+
+**迁移已有数据**时，先停服，备份数据库及配套文件、录像和合并目录，再复制到新位置。已有录像索引保存绝对路径。Docker 部署可调整宿主机挂载源，保留容器内路径。启用清理前先检查目录内容，备份应放在该目录外。更换到空目录会使用新数据库，不会自动导入旧数据。
+
+实现见 [启动脚本](../packaging/common/start.sh)、[路径配置](../nvr/src/config/mod.rs)、[合并任务](../nvr/src/record_merge/mod.rs) 和 [录像设计](agents-dot-md/design-recorder.md)。
+
+## 录像、端口与媒体
+
+来源：[NVR 配置](../nvr/src/config/mod.rs)、[ZLM 服务](../nvr/src/zlm/server.rs)、[编码队列](../crates/ffmpeg-bus/src/encoder.rs)、[硬解选择](../crates/ffmpeg-bus/src/hw.rs)、[DMABUF 采集](../crates/ffmpeg-bus/src/v4l2_dmabuf.rs)。
+
+| 变量 | 默认值 | 作用和取值 |
+| --- | --- | --- |
 | `NVR_ZLM_RTSP_PORT` | `8554` | ZLM RTSP TCP 端口，范围 `1–65535`；非法值导致初始化失败 |
 | `NVR_ZLM_RTMP_PORT` | `8555` | ZLM RTMP TCP 端口，范围 `1–65535`；非法值导致初始化失败 |
 | `RUST_LOG` | Makefile、构建脚本和启动脚本提供 `info` | Rust 日志过滤，例如 `info,ffmpeg_bus=debug` |
@@ -76,9 +124,7 @@ NVR_ZLM_RTMP_PORT=8557
 | `DISPLAY` | 继承系统环境 | X11 屏幕采集的显示地址，例如 `:0`、`:99`；还需对应显示服务可访问 |
 | `YT_DLP_BIN` | `yt-dlp`，由 `PATH` 查找 | 直播平台页面解析使用的外部程序路径。离线包不附带该程序；不使用此功能时不需要设置 |
 
-录像归档路径为 `<NVR_RECORD_DIR>/<stream>/<file_name>`，其中 `stream` 通常是设备 ID。修改目录只影响后续归档，不自动迁移历史文件或修改已有数据库记录。此变量控制归档副本，不控制 ZLM 产生原始 HLS 分片的位置，详见 [录像设计](agents-dot-md/design-recorder.md)。
-
-API `18080`、ZLM HTTP `8553` 和数据库路径 `nvr.db` 当前没有对应的运行环境变量；不要使用尚未实现的 `NVR_API_PORT`、`NVR_DB_URL` 等名字。设备的输入、编码、录像开关和保留策略通过 API、后台页面及数据库配置。
+API 监听 `18080`，ZLM HTTP 监听 `8553`。当前未实现 `NVR_API_PORT` 和 `NVR_DB_URL`。数据库位置由统一存储目录决定，设备的录像开关和保留策略在后台设置。
 
 ## ASR、检测与语音合成
 
@@ -210,6 +256,17 @@ API `18080`、ZLM HTTP `8553` 和数据库路径 `nvr.db` 当前没有对应的�
 | `ASR_ARGS` | `--realtime` | 演示程序附加参数；离线演示可用 `ASR_ARGS="--mode offline"` |
 
 ## 集成测试与模拟设备
+
+### 录像与浏览器测试
+
+运行 `make e2e-merge` 前需安装前端依赖、Playwright Chromium、FFmpeg 和 ffprobe，并释放本机 NVR 与 ZLM 端口。测试使用临时数据目录。
+
+| 变量 | 用途和默认值 |
+| --- | --- |
+| `NVR_E2E_BROWSER` | 设为 `1` 时运行真实浏览器下载测试，`make e2e-merge` 会自动设置。直接运行 Python 测试时默认跳过浏览器部分 |
+| `PLAYWRIGHT_EXECUTABLE_PATH` | 可选的 Chrome 或 Chromium 可执行文件绝对路径，默认使用 Playwright 管理的浏览器 |
+
+### 模型与设备测试
 
 这些变量不改变正常运行的 NVR。需要模型或真实设备的测试，部分默认忽略并要求 `--ignored`，部分在变量缺失时直接返回；设置变量不等于自动启用全部测试。
 

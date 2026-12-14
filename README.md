@@ -24,10 +24,10 @@ make run            # = cargo run --package nvr, with LD_LIBRARY_PATH set up
 
 ### Persistent storage
 
-Use `NVR_DATA_DIR=/mnt/data/lite-nvr/data make run`, `./nvr --data-dir /mnt/data/lite-nvr/data`
-or `./start.sh run --data-dir /mnt/data/lite-nvr/data` in a Linux package.
+Use `NVR_DATA_DIR=/mnt/data/nvr/records make run`, `./nvr --data-dir /mnt/data/nvr/records`
+or `./start.sh run --data-dir /mnt/data/nvr/records` in a Linux package.
 The command-line path takes priority over `NVR_DATA_DIR`. Either setting overrides
-`NVR_RECORD_DIR` and `NVR_MERGE_DIR`. Omit both to keep legacy paths.
+`NVR_MERGE_DIR`. Without a data directory, recordings go to `data/records/` under the working directory.
 
 The directory contains `nvr.db` (settings, devices, users, recording index and jobs),
 `records/` (archived TS files), `record-merges/` (MP4 downloads and temporary files)
@@ -36,6 +36,18 @@ Mount the directory on persistent storage before starting. A new empty directory
 starts a fresh instance. To migrate, stop the old instance, copy the database
 including its journal files and the media, and preserve absolute archive paths
 inside the container so historical playback still works.
+
+Open **设置 → 存储目录** to browse files and download indexed recordings or completed
+exports. For containers, `NVR_HOST_DATA_DIR` supplies an optional display path.
+It does not change the mount or the directory used by the process.
+
+**Use a dedicated directory.** Set `NVR_STORAGE_CLEANUP=1` only if LiteNVR owns
+the entire data directory. At startup and every hour it permanently deletes
+unrecognized regular files, including files in subdirectories. It preserves
+the database and journal files, launcher logs, archived TS, live HLS and
+merge artifacts. It skips symlinks and other filesystems. Recording retention
+and export expiry run separately. Without an explicit data directory, this
+cleanup stays off.
 
 ### Services
 

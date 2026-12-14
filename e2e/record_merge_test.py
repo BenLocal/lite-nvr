@@ -34,12 +34,12 @@ class RecordingMergeTest(unittest.TestCase):
             return json.load(response)["data"]
 
     @contextmanager
-    def server(self, *, unified=False):
+    def server(self, *, unified=False, cleanup=False):
         log = self.work / "nvr.log"
         env = dict(os.environ, NVR_GB_ENABLE="0", PATH=f"{self.work}:{os.environ['PATH']}",
                    NVR_MERGE_DIR=str(self.work / "exports"), NVR_MERGE_TTL_HOURS="1")
         env.pop("NVR_DATA_DIR", None)
-        env["NVR_RECORD_DIR"] = str(self.work / "archive")
+        env["NVR_STORAGE_CLEANUP"] = "1" if cleanup else "0"
         if unified:
             env["NVR_DATA_DIR"] = str(self.work)
         with socket.socket() as sock:
@@ -100,6 +100,37 @@ class RecordingMergeTest(unittest.TestCase):
                 return task
             time.sleep(0.05)
         self.fail(f"expected {status}, got {task}")
+
+    def test_storage_directory_is_scoped_and_cleaned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder) / "data"
+            archive = self.work / "records/camera"
+            archive.mkdir(parents=True)
+            (archive / "clip.ts").write_bytes(b"recording")
+            junk = archive / "junk.txt"
+            junk.touch()
+            outside = Path(folder) / "external"
+            outside.mkdir()
+            (outside / "keep.txt").touch()
+            (self.work / "link").symlink_to(outside)
+            with self.server(unified=True):
+                self.assertTrue(junk.exists())
+                self.assertFalse(self.api("/system/storage")["cleanup"])
+            with self.server(unified=True, cleanup=True):
+                for _ in range(50):
+                    report = self.api("/system/storage")["last_run"]
+                    if report:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(report["removed"], 1)
+                self.assertFalse(junk.exists())
+                self.assertTrue((outside / "keep.txt").exists())
+                files = self.api("/system/storage?path=records%2Fcamera")["entries"]
+                self.assertEqual([entry["name"] for entry in files], ["clip.ts"])
+                for path in ["..", "%2F", "link", "records%2F.."]:
+                    with self.assertRaises(HTTPError) as err:
+                        self.api("/system/storage?path=" + path)
+                    err.exception.close()
 
     @unittest.skipUnless(os.getenv("NVR_E2E_BROWSER") == "1", "enable with make e2e-merge")
     def test_browser_downloads_both_devices(self):

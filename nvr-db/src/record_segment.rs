@@ -107,6 +107,23 @@ pub async fn upsert(record: &RecordSegment, conn: &Connection) -> anyhow::Result
     Ok(())
 }
 
+pub async fn ids_in_folder(
+    folder: &str,
+    conn: &Connection,
+) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    let mut rows = conn
+        .query(
+            "SELECT file_path, id FROM record_segments WHERE folder = ?1",
+            [folder],
+        )
+        .await?;
+    let mut result = std::collections::HashMap::new();
+    while let Some(row) = rows.next().await? {
+        result.insert(row.get::<String>(0)?, row.get::<String>(1)?);
+    }
+    Ok(result)
+}
+
 pub async fn list(conn: &Connection) -> anyhow::Result<Vec<RecordSegment>> {
     let mut rows = conn
         .query(

@@ -28,6 +28,7 @@ mod onvif;
 mod program;
 mod proxy;
 mod record_merge;
+mod storage;
 mod transport;
 mod x11;
 mod xiaomi;
@@ -58,14 +59,16 @@ async fn run() {
 
     // migrate database
     let config = config::config();
+    let mut directories = vec![config.record_dir()];
     if let Some(root) = config.data_dir() {
-        for directory in [root.join("www"), config.record_dir(), config.merge_dir()] {
-            if let Err(error) = tokio::fs::create_dir_all(&directory).await {
-                log::error!("Cannot create {}: {error}", directory.display());
-                std::process::exit(1);
-            }
-        }
+        directories.extend([root.join("www"), config.merge_dir()]);
         log::info!("NVR data directory: {}", root.display());
+    }
+    for directory in directories {
+        if let Err(error) = tokio::fs::create_dir_all(&directory).await {
+            log::error!("Cannot create {}: {error}", directory.display());
+            std::process::exit(1);
+        }
     }
     nvr_db::migrations::migrate(config.db_url())
         .await
@@ -112,6 +115,7 @@ async fn run() {
     // per the policy configured on the dashboard Settings page)
     let merge_worker = record_merge::spawn_worker(cancel.clone());
     cleanup::spawn_worker(cancel.clone());
+    let storage_worker = tokio::spawn(storage::worker(cancel.clone()));
 
     // start the system-metrics sampler (CPU / memory / network into a cache the
     // dashboard homepage polls)
@@ -157,6 +161,9 @@ async fn run() {
         crate::compositor::shutdown().await;
         crate::audiomixer::shutdown().await;
         crate::gb::shutdown().await;
+        if let Err(error) = storage_worker.await {
+            log::error!("storage worker: {error}");
+        }
         if let Err(error) = merge_worker.await {
             log::error!("merge worker: {error}");
         }

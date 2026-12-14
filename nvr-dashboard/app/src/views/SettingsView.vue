@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import Card from 'primevue/card'
+import StorageSettings from '../components/StorageSettings.vue'
 import TransportSettings from '../components/TransportSettings.vue'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
@@ -31,6 +32,7 @@ import {
 const sections = [
   { id: 'player', label: '播放器', icon: 'pi-play-circle' },
   { id: 'transport', label: '录像转存', icon: 'pi-upload' },
+  { id: 'storage', label: '存储目录', icon: 'pi-folder-open' },
   { id: 'cleanup', label: '录制清理', icon: 'pi-trash' },
   { id: 'security', label: '账户安全', icon: 'pi-shield' },
   { id: 'users', label: '用户管理', icon: 'pi-users' },
@@ -253,6 +255,8 @@ onMounted(async () => {
         size="small"
       />
     </aside>
+
+    <StorageSettings v-if="activeSection === 'storage'" />
 
     <section v-if="activeSection === 'transport'" class="settings-pane">
       <TransportSettings />

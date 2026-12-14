@@ -7,7 +7,7 @@
 #   ./start.sh restart stop, then start
 #   ./start.sh status  process, listening ports and admin page; exit 3 when not running
 #
-# Environment (e.g. RUST_LOG, NVR_RECORD_DIR, FFMPEG_BUS_ENCODER_QUEUE_FRAMES) is
+# Environment (e.g. RUST_LOG, NVR_DATA_DIR, FFMPEG_BUS_ENCODER_QUEUE_FRAMES) is
 # passed through to nvr; an optional nvr.env next to this script supplies defaults
 # for variables that are not already set. Use NVR_DATA_DIR or run --data-dir DIR
 # to keep the database, recordings, merge outputs and live HLS together.

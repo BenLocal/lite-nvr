@@ -33,3 +33,24 @@ export function getCleanup() {
 export function saveCleanup(config: CleanupConfig) {
   return request<CleanupConfig>('/system/cleanup', { method: 'POST', body: config })
 }
+
+export interface StorageListing {
+  root: string | null
+  host_root: string | null
+  cleanup: boolean
+  last_run: { finished_at: number; removed: number; errors: number } | null
+  entries: {
+    name: string
+    label: string | null
+    segment_id: string | null
+    merge_id: string | null
+    directory: boolean
+    bytes: number
+    modified: number
+    managed: boolean
+  }[]
+}
+
+export function getStorage(path: string) {
+  return request<StorageListing>(`/system/storage?path=${encodeURIComponent(path)}`)
+}

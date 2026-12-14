@@ -51,27 +51,23 @@ impl NvrConfig {
         self.gb.as_ref()
     }
 
-    fn storage(&self, name: &str, legacy_override: &str) -> PathBuf {
-        if let Some(root) = &self.data_dir {
-            return root.join(name);
-        }
-        std::env::var_os(legacy_override)
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::current_dir()
-                    .unwrap_or_default()
-                    .join("data")
-                    .join(name)
-            })
+    fn storage_root(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("data"))
     }
 
     pub fn record_dir(&self) -> PathBuf {
-        self.storage("records", "NVR_RECORD_DIR")
+        self.storage_root().join("records")
     }
 
     pub fn merge_dir(&self) -> PathBuf {
-        self.storage("record-merges", "NVR_MERGE_DIR")
+        if self.data_dir.is_none()
+            && let Some(dir) = std::env::var_os("NVR_MERGE_DIR").filter(|dir| !dir.is_empty())
+        {
+            return dir.into();
+        }
+        self.storage_root().join("record-merges")
     }
 }
 

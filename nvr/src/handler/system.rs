@@ -18,6 +18,7 @@ pub fn system_router() -> Router {
         .route("/list/v4l2/devices", get(list_v4l2_device))
         .route("/list/x11grab/devices", get(list_x11grab_device))
         .route("/settings", get(get_settings).post(save_settings))
+        .route("/storage", get(storage))
         .route("/cleanup", get(get_cleanup).post(save_cleanup))
 }
 
@@ -66,6 +67,19 @@ async fn save_settings(Json(req): Json<DashboardSettings>) -> ApiJsonResult<Dash
     let conn = app_db_conn()?;
     nvr_db::config::set_json(SETTINGS_KEY, &settings, &conn).await?;
     Ok(ok_json(settings))
+}
+
+#[derive(Deserialize)]
+struct StorageQuery {
+    #[serde(default)]
+    path: String,
+}
+
+async fn storage(
+    axum::extract::Query(query): axum::extract::Query<StorageQuery>,
+) -> ApiJsonResult<crate::storage::Listing> {
+    let listing = crate::storage::listing(query.path).await?;
+    Ok(ok_json(listing))
 }
 
 /// Read the record-retention cleanup policy.

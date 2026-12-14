@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class RecordingShutdownTest(unittest.TestCase):
     def run_server(self, work, ready, args):
         log = work / "nvr.log"
-        env = dict(os.environ, NVR_GB_ENABLE="0", NVR_RECORD_DIR=str(work / "archive"))
+        env = dict(os.environ, NVR_GB_ENABLE="0")
         env.pop("NVR_DATA_DIR", None)
         if args:
             env["NVR_DATA_DIR"] = str(work / "overridden")
@@ -46,15 +46,17 @@ class RecordingShutdownTest(unittest.TestCase):
                     proc.wait()
 
     def test_short_recording_is_indexed_on_shutdown(self):
-        self.check_archive([], ".", "archive")
+        self.check_archive([], ".", "data/records")
 
-    def test_data_dir_overrides_legacy_paths(self):
+    def test_data_dir_flag_overrides_environment(self):
         self.check_archive(["--data-dir", "persistent data"], "persistent data", "persistent data/records")
 
     def check_archive(self, args, database_dir, archive):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder).resolve()
+            self.assertFalse((work / archive).exists())
             self.run_server(work, "record cleanup: worker started", args)
+            self.assertTrue((work / archive).is_dir(), "create archive before any device records")
             if args:
                 self.assertFalse((work / "nvr.db").exists())
                 self.assertFalse((work / "overridden").exists())
