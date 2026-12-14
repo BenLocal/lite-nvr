@@ -7,6 +7,11 @@ async fn deletion_endpoints_keep_failed_files_and_remove_successful_rows() {
     let _db = crate::auth::auth_test::ensure_test_db().await;
     let conn = app_db_conn().unwrap();
     conn.execute_batch(include_str!(
+        "../../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+    ))
+    .await
+    .unwrap();
+    conn.execute_batch(include_str!(
         "../../../nvr-db/migrations/20260317_record_segment.sql"
     ))
     .await

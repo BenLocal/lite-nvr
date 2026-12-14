@@ -8,7 +8,7 @@
 
 - 开关：设备的 `record` 字段就是 ZLM `Media` 的 `hls_enabled`。录像依赖的正是 ZLM 产出的 HLS 分片；直播预览走 FLV，与 HLS 无关，所以关掉 HLS 就等于关掉录像。
 - 分段：ZLM 全局设置 `hls.segDur=60`、`hls.broadcastRecordTs=1`，每产出一个 `.ts` 分片触发一次 `on_record_ts`。
-- 归档：`persist_record_ts` 把 ZLM 的分片**复制**（不是移动）到 `<record_dir>/<stream>/<file_name>`。`record_dir` 由 `NVR_RECORD_DIR` 指定，默认为 `<cwd>/data/records`。随后对归档文件执行 ffprobe 取编码和分辨率，并按 `file_path` upsert 到 `record_segments`。
+- 归档：`persist_record_ts` 把 ZLM 的分片**复制**（不是移动）到 `<record_dir>/<stream>/<file_name>`。指定统一数据目录时使用其下的 `records/`，否则 `record_dir` 由 `NVR_RECORD_DIR` 指定，默认为 `<cwd>/data/records`。随后对归档文件执行 ffprobe 取编码和分辨率，并按 `file_path` upsert 到 `record_segments`。
 - 元数据语义：`start_time` 是 ZLM 给出的 epoch **秒**；`file_size` 取 ZLM 上报值与归档文件实际大小中较大的那个；`stream` 等于设备 id，回放和外送都按它分组。
 - 回放：
   - 列表和播放列表会过滤掉文件已不存在的记录（只打 warn，不删行）。
@@ -48,3 +48,16 @@
   - **必须持续消费接收端**：通道容量为 16，发送时会 await。不消费会卡住收包循环，进而导致输入广播 lag，会话被判定断开后重连。
   - 重连计数**整个生命周期内只增不减**，成功录一段也不会归零。因此有限的 `max_retries` 实际限制的是“累计失败次数”而不是“连续失败次数”，退避时长也会一直停在 `max_delay`。退避没有随机抖动。
   - 任何会话内错误（找不到所选轨道、输出打不开、`add_stream` 失败、EOF、广播 lag）都走同一条重连路径。在默认的无限重连下，永久性错误会无限重试；需要尽快失败的话，就设一个有限的 `max_retries` 或 `Some(0)`。
+
+## 五、回放合并与下载
+
+- 回放页跨页选择同一设备的两个及以上片段。服务端按开始时间、ZLM 文件名中的数字序号、入库时间和 ID 排序。同一秒可能产生多个分片，不能只按 ID 排序。
+- 新增任务默认选中当前设备，可多选或全选。浏览器将本地时间转换为 Unix 秒，每台设备分别提交，失败时仅保留失败设备供重试。时间范围为左闭右开，合并与其有交集的完整片段，允许只有一个片段，不裁剪首尾。
+- `POST /api/playback/merge/tasks` 接收 `device_id`、`file_name`，另传 `segment_ids` 或一对 `start_time`、`end_time`。GET 同路径查列表，GET `/{id}` 查详情，POST `/{id}/cancel`、`/{id}/retry`、`/{id}/delete` 管理任务。POST `/{id}/rename` 只更新下载文件名 `file_name`，保留原文件和到期时间。完成后通过鉴权的 GET `/{id}/download` 下载，支持单段 Range。
+- `record_merge_tasks` 保存任务快照。Tokio 单任务串行执行，重启后从头执行未完成的任务。排队和执行期间，自动清理跳过源片段，手动删除整批拒绝。任务结束后按原保留规则清理，重试前重新检查源文件。
+- 运行环境的 PATH 需包含 FFmpeg。使用 concat 和流复制生成 MP4，跳过时间空档，不转码。分辨率、编码或音频参数不一致会失败。ZLM 首帧可能有重复 DTS，允许 FFmpeg 自动修正，合并后校验轨道和时长。
+- 按时间创建时先保存任务。后台每 5 秒检查一次，结束时间到达后等尾片入库，最多等到结束时间后 120 秒。届时有片段就合并已有部分，完全没有录像则标记失败，允许重试。等待期间其他任务仍可执行。
+- 启动参数 `--data-dir DIR` 优先于 `NVR_DATA_DIR`。指定后，数据库、归档、合并输出和直播 HLS 分别使用目录内的 `nvr.db`、`records/`、`record-merges/` 和 `www/`。新目录不会自动导入旧数据。
+- 未指定统一目录时，合并文件位于 `NVR_MERGE_DIR`（默认 `<cwd>/data/record-merges`）。`NVR_MERGE_TTL_HOURS` 指定完成后保留的正整数小时数，默认 24。到期停止下载，每 30 秒清理文件，保留已过期任务记录。删除任务不删除源录像。
+
+运行 `make e2e-merge` 验证关停入库、重启恢复和真实浏览器多设备下载。需要安装前端依赖、Playwright Chromium、FFmpeg、ffprobe，并释放本机 NVR 和 ZLM 端口。可用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome。

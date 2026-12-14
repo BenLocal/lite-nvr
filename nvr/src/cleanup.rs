@@ -155,12 +155,45 @@ pub(crate) async fn remove_segments(
     conn: &turso::Connection,
     bytes_to_free: Option<u64>,
 ) -> Result<RemovalSummary> {
+    remove_checked(segments, conn, bytes_to_free, false).await
+}
+
+pub(crate) async fn remove_checked(
+    segments: &[RecordSegment],
+    conn: &turso::Connection,
+    bytes_to_free: Option<u64>,
+    manual: bool,
+) -> Result<RemovalSummary> {
+    let _guard = crate::record_merge::GATE.lock().await;
+    let tasks = nvr_db::record_merge_task::active(conn).await?;
+    let protected: std::collections::HashSet<_> = tasks
+        .iter()
+        .flat_map(|task| task.segment_ids.iter())
+        .collect();
+    let in_use = |seg: &RecordSegment| {
+        protected.contains(&seg.id)
+            || tasks.iter().any(|task| {
+                task.segment_ids.is_empty()
+                    && task.device_id == seg.stream
+                    && task.time_range.is_some_and(|range| {
+                        seg.start_time < range.end as u64
+                            && seg.start_time as f64 + f64::from(seg.duration) > range.start as f64
+                    })
+            })
+    };
+    anyhow::ensure!(
+        !manual || !segments.iter().any(in_use),
+        "所选录像正在等待合并或合并中，请先取消任务"
+    );
     let mut ids = Vec::new();
     let mut freed: u64 = 0;
     let mut failed = 0;
     for seg in segments {
         if bytes_to_free.is_some_and(|limit| freed >= limit) {
             break;
+        }
+        if in_use(seg) {
+            continue;
         }
         match remove_file(&seg.file_path).await {
             Ok(()) => {

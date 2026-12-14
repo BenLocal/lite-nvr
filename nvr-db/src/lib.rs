@@ -3,6 +3,7 @@ pub mod db;
 pub mod device;
 pub mod kv;
 pub mod migrations;
+pub mod record_merge_task;
 pub mod record_segment;
 pub mod session;
 pub mod transport_job;

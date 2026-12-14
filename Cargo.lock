@@ -3575,6 +3575,7 @@ dependencies = [
  "reqwest 0.13.2",
  "rszlm",
  "rszlm-tokio-async",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "socketioxide",

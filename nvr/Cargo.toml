@@ -21,7 +21,7 @@ axum = { workspace = true, features = ["ws"] }
 socketioxide = "0.18"
 tokio-tungstenite = "0.29"
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
-tokio-util = { workspace = true, features = ["rt"] }
+tokio-util = { workspace = true, features = ["rt", "io"] }
 futures = { workspace = true }
 # `serde` carries binary Socket.IO payloads (voice chat audio).
 bytes = { workspace = true, features = ["serde"] }
@@ -53,6 +53,7 @@ rszlm = { workspace = true }
 rszlm-tokio-async = { workspace = true }
 uuid = { workspace = true }
 turso = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 harsh = { workspace = true }
 md5 = { workspace = true }
 # Record-segment transport backends (blocking clients, driven via spawn_blocking).

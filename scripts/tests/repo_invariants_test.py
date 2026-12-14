@@ -176,6 +176,9 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertLess(idx_zlm, idx_gb, "start_zlm_server must precede gb::init")
         self.assertLess(idx_gb, idx_pipes, "gb::init must precede init_device_pipes")
 
+        idx_merge = main_rs.index("record_merge::spawn_worker")
+        self.assertLess(idx_pipes, idx_merge)
+        self.assertLess(idx_merge, main_rs.index("cleanup::spawn_worker"))
         teardown_idx = main_rs.find("let teardown = async")
         self.assertNotEqual(teardown_idx, -1)
         teardown_block = main_rs[teardown_idx:]
@@ -188,6 +191,7 @@ class RepoInvariantsTest(unittest.TestCase):
             "crate::compositor::shutdown().await",
             "crate::audiomixer::shutdown().await",
             "crate::gb::shutdown().await",
+            "merge_worker.await",
         ):
             idx_prod = teardown_block.find(producer)
             self.assertNotEqual(idx_prod, -1, f"Missing {producer} in teardown")

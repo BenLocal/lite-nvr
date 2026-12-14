@@ -182,6 +182,28 @@ pub async fn list_by_stream_page(
     Ok(records)
 }
 
+/// Include segments overlapping [start, end), even if they began before start.
+pub async fn overlapping_ids(
+    stream: &str,
+    start: i64,
+    end: i64,
+    conn: &Connection,
+) -> anyhow::Result<Vec<String>> {
+    let mut rows = conn
+        .query(
+            "SELECT id FROM record_segments
+         WHERE stream = ?1 AND start_time < ?3 AND duration > 0
+           AND start_time + duration > ?2",
+            (stream, start, end),
+        )
+        .await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(row.get::<String>(0)?);
+    }
+    Ok(ids)
+}
+
 pub async fn list_by_stream_time_range(
     stream: &str,
     start_time: u64,

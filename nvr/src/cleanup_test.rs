@@ -5,6 +5,11 @@ async fn failed_file_removal_preserves_database_record() {
     let db = turso::Builder::new_local(":memory:").build().await.unwrap();
     let conn = db.connect().unwrap();
     conn.execute_batch(include_str!(
+        "../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+    ))
+    .await
+    .unwrap();
+    conn.execute_batch(include_str!(
         "../../nvr-db/migrations/20260317_record_segment.sql"
     ))
     .await
@@ -39,6 +44,11 @@ async fn failed_file_removal_preserves_database_record() {
 async fn size_cleanup_skips_failed_files_and_counts_only_successes() {
     let db = turso::Builder::new_local(":memory:").build().await.unwrap();
     let conn = db.connect().unwrap();
+    conn.execute_batch(include_str!(
+        "../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+    ))
+    .await
+    .unwrap();
     conn.execute_batch(include_str!(
         "../../nvr-db/migrations/20260317_record_segment.sql"
     ))
@@ -79,6 +89,11 @@ async fn already_missing_file_can_remove_its_stale_record() {
     let db = turso::Builder::new_local(":memory:").build().await.unwrap();
     let conn = db.connect().unwrap();
     conn.execute_batch(include_str!(
+        "../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+    ))
+    .await
+    .unwrap();
+    conn.execute_batch(include_str!(
         "../../nvr-db/migrations/20260317_record_segment.sql"
     ))
     .await
@@ -90,4 +105,89 @@ async fn already_missing_file_can_remove_its_stale_record() {
     let result = remove_segments(&records, &conn, None).await.unwrap();
     assert_eq!((result.removed, result.failed), (1, 0));
     assert_eq!(record_segment::count(&conn).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn retention_skips_merge_sources_until_all_tasks_finish() {
+    use nvr_db::record_merge_task::{self as tasks, Status, Task};
+    let db = turso::Builder::new_local(":memory:").build().await.unwrap();
+    let conn = db.connect().unwrap();
+    conn.execute_batch(include_str!(
+        "../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+    ))
+    .await
+    .unwrap();
+    conn.execute_batch(include_str!(
+        "../../nvr-db/migrations/20260317_record_segment.sql"
+    ))
+    .await
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("nvr-merge-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir(&dir).await.unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    for id in ["protected", "other"] {
+        let path = dir.join(id);
+        tokio::fs::write(&path, b"test").await.unwrap();
+        conn.execute(
+            "INSERT INTO record_segments(id,file_path,create_time,update_time) VALUES(?1,?2,?3,?3)",
+            (id, path.to_str().unwrap(), now.as_str()),
+        )
+        .await
+        .unwrap();
+    }
+    let mut task = Task {
+        id: "one".into(),
+        device_id: "test".into(),
+        device_name: "test".into(),
+        time_range: None,
+        segment_ids: vec!["protected".into(), "another".into()],
+        file_name: "test.mp4".into(),
+        status: Status::Pending,
+        progress: 0,
+        file_size: 0,
+        duration: 0.,
+        created_at: 0,
+        started_at: None,
+        finished_at: None,
+        expires_at: None,
+        error_message: None,
+        download_url: None,
+    };
+    tasks::save(&conn, &task).await.unwrap();
+    task.id = "two".into();
+    task.status = Status::Running;
+    tasks::save(&conn, &task).await.unwrap();
+    let records = record_segment::list(&conn).await.unwrap();
+    assert!(remove_checked(&records, &conn, None, true).await.is_err());
+    assert!(dir.join("other").exists());
+    assert_eq!(
+        remove_segments(&records, &conn, None)
+            .await
+            .unwrap()
+            .removed,
+        1
+    );
+    assert!(!dir.join("other").exists());
+    let remaining = record_segment::list(&conn).await.unwrap();
+    task.status = Status::Completed;
+    tasks::save(&conn, &task).await.unwrap();
+    assert_eq!(
+        remove_segments(&remaining, &conn, None)
+            .await
+            .unwrap()
+            .removed,
+        0
+    );
+    assert!(dir.join("protected").exists());
+    task.id = "one".into();
+    task.status = Status::Cancelled;
+    tasks::save(&conn, &task).await.unwrap();
+    assert_eq!(
+        remove_segments(&remaining, &conn, None)
+            .await
+            .unwrap()
+            .removed,
+        1
+    );
+    tokio::fs::remove_dir(dir).await.unwrap();
 }

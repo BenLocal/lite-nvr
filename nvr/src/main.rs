@@ -27,6 +27,7 @@ mod metrics;
 mod onvif;
 mod program;
 mod proxy;
+mod record_merge;
 mod transport;
 mod x11;
 mod xiaomi;
@@ -109,6 +110,7 @@ async fn run() {
 
     // start the record-segment retention cleanup worker (deletes old segments
     // per the policy configured on the dashboard Settings page)
+    let merge_worker = record_merge::spawn_worker(cancel.clone());
     cleanup::spawn_worker(cancel.clone());
 
     // start the system-metrics sampler (CPU / memory / network into a cache the
@@ -155,6 +157,9 @@ async fn run() {
         crate::compositor::shutdown().await;
         crate::audiomixer::shutdown().await;
         crate::gb::shutdown().await;
+        if let Err(error) = merge_worker.await {
+            log::error!("merge worker: {error}");
+        }
         crate::manager::shutdown().await;
         // With every producer stopped, tear ZLM's servers/sessions down while
         // the process is still fully alive. Leaving live sessions (external

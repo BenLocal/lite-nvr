@@ -86,3 +86,24 @@ async fn transport_filters_devices_before_limiting_and_keeps_retry_semantics() {
     );
     assert_eq!(count(&conn).await.unwrap(), 5);
 }
+
+#[tokio::test]
+async fn merge_time_range_respects_device_and_exclusive_boundaries() {
+    let db = turso::Builder::new_local(":memory:").build().await.unwrap();
+    let conn = db.connect().unwrap();
+    conn.execute_batch(include_str!("../migrations/20260317_record_segment.sql"))
+        .await
+        .unwrap();
+    conn.execute(
+        "INSERT INTO record_segments (id,stream,start_time,duration,file_path) VALUES
+        ('before','cam',86390,10,'a'), ('first','cam',86399,1.5,'b'),
+        ('last','cam',86409,60,'c'), ('after','cam',86410,60,'d'),
+        ('other','other',86402,10,'e'), ('empty','cam',86405,0,'f')",
+        (),
+    )
+    .await
+    .unwrap();
+    let mut ids = overlapping_ids("cam", 86400, 86410, &conn).await.unwrap();
+    ids.sort();
+    assert_eq!(ids, ["first", "last"]);
+}

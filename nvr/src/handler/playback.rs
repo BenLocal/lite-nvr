@@ -35,8 +35,10 @@ async fn filter_existing_records(
     existing
 }
 
+mod merge;
 pub fn playback_router() -> Router {
     Router::new()
+        .merge(merge::router())
         .route("/list", get(list_playback))
         .route("/device/list", get(list_playback))
         .route("/device/{device_id}/segments", get(list_device_segments))
@@ -316,7 +318,7 @@ async fn delete_record_files(
     records: &[nvr_db::record_segment::RecordSegment],
     conn: &turso::Connection,
 ) -> anyhow::Result<usize> {
-    let result = crate::cleanup::remove_segments(records, conn, None).await?;
+    let result = crate::cleanup::remove_checked(records, conn, None, true).await?;
     if result.failed > 0 {
         anyhow::bail!(
             "Failed to delete {} recording file(s); {} deleted",
