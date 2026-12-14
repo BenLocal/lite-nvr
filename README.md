@@ -29,13 +29,14 @@ or `./start.sh run --data-dir /mnt/data/nvr/records` in a Linux package.
 The command-line path takes priority over `NVR_DATA_DIR`. Either setting overrides
 `NVR_MERGE_DIR`. Without a data directory, recordings go to `data/records/` under the working directory.
 
-The directory contains `nvr.db` (settings, devices, users, recording index and jobs),
+The media directory contains
 `records/` (archived TS files), `record-merges/` (MP4 downloads and temporary files)
-and `www/` (live HLS). Background mode via `start.sh start` also writes `nvr.log` here.
-Mount the directory on persistent storage before starting. A new empty directory
-starts a fresh instance. To migrate, stop the old instance, copy the database
-including its journal files and the media, and preserve absolute archive paths
-inside the container so historical playback still works.
+and `www/` (live HLS).
+Set `NVR_DB_DIR` to a persistent directory outside the media directory. It defaults
+to the directory containing the executable. `NVR_LOG_DIR` defaults to the
+`logs/` subdirectory next to the executable and holds `nvr.log`. Before upgrading, stop NVR, back up the old database,
+then move `nvr.db` and its SQLite sidecar files from the media directory to
+`NVR_DB_DIR`. Keep absolute archive paths unchanged for historical playback.
 
 Open **设置 → 存储目录** to browse files and download indexed recordings or completed
 exports. For containers, `NVR_HOST_DATA_DIR` supplies an optional display path.

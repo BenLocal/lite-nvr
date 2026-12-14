@@ -159,6 +159,7 @@ LD_LIBRARY_PATH="$ROOT/ffmpeg/lib:$ROOT/target/debug/deps" \
 FFMPEG_DIR="$ROOT/ffmpeg" \
 ORT_DYLIB_PATH="$ORT_SO" \
 DETECT_MODELS_DIR="$MODELS_DIR" \
+NVR_DB_DIR="$SCRATCH" NVR_LOG_DIR="$SCRATCH/logs" \
 RUST_LOG="info,nvr::detect=debug" \
   "$ROOT/target/debug/nvr" > "$SCRATCH/nvr.log" 2>&1 &
 NVR_PID=$!

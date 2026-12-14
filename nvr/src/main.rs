@@ -34,8 +34,39 @@ mod x11;
 mod xiaomi;
 mod zlm;
 
-fn init_logging() {
+struct AppLog {
+    file: std::fs::File,
+    mirror: bool,
+}
+
+impl std::io::Write for AppLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.mirror {
+            let _ = std::io::stderr().write_all(bytes);
+        }
+        self.file.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn init_logging(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(dir.join("nvr.log"))?;
+    let meta = file.metadata()?;
+    // start.sh redirects stderr to this file to capture native library output too.
+    let mirror = !std::fs::metadata("/dev/stderr")
+        .is_ok_and(|err| err.dev() == meta.dev() && err.ino() == meta.ino());
+
     env_logger::Builder::from_default_env()
+        .target(env_logger::Target::Pipe(Box::new(AppLog { file, mirror })))
         .filter_level(log::LevelFilter::Info)
         //.filter_module("ffmpeg_next", log::LevelFilter::Trace)
         //.filter_module("ffmpeg_bus", log::LevelFilter::Trace)
@@ -44,6 +75,7 @@ fn init_logging() {
         // _connect, connect_with_encryption, …); keep any real warnings/errors.
         .filter_module("tracing", log::LevelFilter::Warn)
         .init();
+    Ok(())
 }
 
 fn main() {
@@ -54,23 +86,30 @@ fn main() {
 
 #[tokio::main]
 async fn run() {
-    init_logging();
-    ffmpeg_bus::init().expect("ffmpeg_bus init");
-
     // migrate database
     let config = config::config();
     let mut directories = vec![config.record_dir()];
     if let Some(root) = config.data_dir() {
         directories.extend([root.join("www"), config.merge_dir()]);
-        log::info!("NVR data directory: {}", root.display());
     }
     for directory in directories {
         if let Err(error) = tokio::fs::create_dir_all(&directory).await {
-            log::error!("Cannot create {}: {error}", directory.display());
+            eprintln!("Cannot create {}: {error}", directory.display());
             std::process::exit(1);
         }
     }
-    nvr_db::migrations::migrate(config.db_url())
+    let log_dir = config.log_dir().expect("resolve NVR_LOG_DIR");
+    init_logging(&log_dir).expect("open nvr.log");
+    if let Some(root) = config.data_dir() {
+        log::info!("NVR data directory: {}", root.display());
+    }
+    let db_url = config.prepare_database().unwrap_or_else(|error| {
+        log::error!("Cannot prepare database: {error}");
+        std::process::exit(1);
+    });
+    log::info!("SQLite database: {db_url}");
+    ffmpeg_bus::init().expect("ffmpeg_bus init");
+    nvr_db::migrations::migrate(&db_url)
         .await
         .unwrap_or_else(|e| {
             log::error!("Error migrating database: {}", e);
@@ -78,8 +117,8 @@ async fn run() {
         });
 
     // init app db
-    init_app_db(config.db_url()).await.unwrap();
-    nvr_db::migrations::ensure_default_admin_user(config.db_url())
+    init_app_db(&db_url).await.unwrap();
+    nvr_db::migrations::ensure_default_admin_user(&db_url)
         .await
         .unwrap_or_else(|e| {
             log::error!("Error ensuring default admin user: {}", e);

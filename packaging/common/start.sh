@@ -10,12 +10,11 @@
 # Environment (e.g. RUST_LOG, NVR_DATA_DIR, FFMPEG_BUS_ENCODER_QUEUE_FRAMES) is
 # passed through to nvr; an optional nvr.env next to this script supplies defaults
 # for variables that are not already set. Use NVR_DATA_DIR or run --data-dir DIR
-# to keep the database, recordings, merge outputs and live HLS together.
+# for recordings, merge outputs and live HLS. NVR_DB_DIR defaults to bin/.
 set -eu
 
 root=$(cd "$(dirname "$0")" && pwd)
 bin="$root/bin/nvr"
-log="$root/nvr.log"
 ports="18080 8553 ${NVR_ZLM_RTSP_PORT:-8554} 8555"
 
 cd "$root"
@@ -61,7 +60,7 @@ start() {
     fi
     mkdir -p "$(dirname "$log")"
     [ -f "$log" ] && mv "$log" "$log.prev"
-    nohup "$bin" "$@" > "$log" 2>&1 < /dev/null &
+    nohup "$bin" "$@" >> "$log" 2>&1 < /dev/null &
     sleep 2
     running=$(nvr_pids)
     if [ -z "$running" ]; then
@@ -122,9 +121,7 @@ if [ "${1:-}" = "--data-dir" ]; then
     export NVR_DATA_DIR="$2"
     shift 2
 fi
-if [ -n "${NVR_DATA_DIR:-}" ]; then
-    log="$NVR_DATA_DIR/nvr.log"
-fi
+log="${NVR_LOG_DIR:-$root/bin/logs}/nvr.log"
 case "$cmd" in
     run) exec "$bin" "$@" ;;
     start) start "$@" ;;

@@ -13,6 +13,8 @@
 仓库根目录的 `.env` 由 Makefile 和 `scripts/build.sh` 加载。可在本机 `.env` 中配置：
 
 ```dotenv
+NVR_DB_DIR=/mnt/data/nvr
+NVR_LOG_DIR=/mnt/data/nvr/logs
 NVR_DATA_DIR=/mnt/data/nvr/records
 NVR_ZLM_RTSP_PORT=8556
 NVR_ZLM_RTMP_PORT=8557
@@ -37,13 +39,15 @@ cargo run -p nvr
 可以在安装目录执行：
 
 ```bash
-./start.sh run --data-dir /mnt/data/nvr/records
+NVR_DB_DIR=/mnt/data/nvr NVR_LOG_DIR=/mnt/data/nvr/logs ./start.sh run --data-dir /mnt/data/nvr/records
 ```
 
 当前 [通用启动脚本](../packaging/common/start.sh) 还支持安装目录下的 `nvr.env`。已有进程环境优先，文件只为未设置的变量补默认值：
 
 ```dotenv
 # 与 start.sh 放在同一目录
+NVR_DB_DIR=/mnt/data/nvr
+NVR_LOG_DIR=/mnt/data/nvr/logs
 NVR_DATA_DIR=/mnt/data/nvr/records
 NVR_ZLM_RTSP_PORT=8556
 NVR_ZLM_RTMP_PORT=8557
@@ -56,6 +60,8 @@ NVR_ZLM_RTMP_PORT=8557
 挂载已经存在的**父目录**，由 NVR 启动时创建数据目录及其子目录。下面的参数可加入使用安装包启动脚本的 `docker run` 命令。宿主机只需提供可写的 `/mnt/data/nvr`，无需提前创建 `records`。
 
 ```bash
+-e NVR_LOG_DIR=/mnt/data/nvr/logs \
+-e NVR_DB_DIR=/mnt/data/nvr \
 -e NVR_DATA_DIR=/mnt/data/nvr/records \
 --mount type=bind,src=/mnt/data/nvr,dst=/mnt/data/nvr
 ```
@@ -67,6 +73,8 @@ NVR_ZLM_RTMP_PORT=8557
 板端通过 Docker 传入 `NVR_DATA_DIR=/mnt/data/nvr/records`，父目录的挂载方式与上例相同。容器内的 `/opt/runtime.sh` 继承该变量，并设置清理开关和端口。
 
 ```sh
+export NVR_DB_DIR=/mnt/data/nvr
+export NVR_LOG_DIR=/mnt/data/nvr/logs
 export NVR_STORAGE_CLEANUP=1
 export NVR_ZLM_RTSP_PORT=8556
 export NVR_ZLM_RTMP_PORT=8557
@@ -75,7 +83,7 @@ exec /opt/package/start.sh run
 
 NVR 在首个设备开始录制前创建缺失的数据目录和归档目录。目录创建失败时进程会记录路径和错误并退出。
 
-主机与容器的路径相同，可在 [设置 → 存储目录](http://192.168.1.13:18080/nvr/settings) 核对。当前数据库是 `/mnt/data/nvr/records/nvr.db`，归档分片放在 `/mnt/data/nvr/records/records/`，合并文件放在 `/mnt/data/nvr/records/record-merges/`。
+主机与容器的路径相同，可在 [设置 → 存储目录](http://192.168.1.13:18080/nvr/settings) 核对。应用日志为 `/mnt/data/nvr/logs/nvr.log`，数据库为 `/mnt/data/nvr/nvr.db`，归档分片放在 `/mnt/data/nvr/records/records/`，合并文件放在 `/mnt/data/nvr/records/record-merges/`。
 
 ## 存储目录与清理
 
@@ -83,7 +91,9 @@ NVR 在首个设备开始录制前创建缺失的数据目录和归档目录。�
 
 | 变量 | 默认值 | 作用和取值 |
 | --- | --- | --- |
-| `NVR_DATA_DIR` | 未设置 | 统一保存数据库、归档、合并文件及直播 HLS。启动参数 `--data-dir DIR` 优先。指定统一目录后，单独设置的合并路径不生效 |
+| `NVR_LOG_DIR` | 可执行文件旁的 `logs/` | 自动创建，保存应用日志 `nvr.log`。前台同时输出到终端，后台启动时轮换为 `nvr.log.prev`。须在录像目录外 |
+| `NVR_DB_DIR` | 可执行文件所在目录 | 保存 SQLite 的 `nvr.db` 和配套文件。必须位于录像存储目录之外，缺失时自动创建 |
+| `NVR_DATA_DIR` | 未设置 | 统一保存归档、合并文件及直播 HLS。启动参数 `--data-dir DIR` 优先。指定统一目录后，单独设置的合并路径不生效 |
 | `NVR_HOST_DATA_DIR` | 未设置 | 在设置页显示对应的宿主机路径，实际挂载由容器配置决定 |
 | `NVR_STORAGE_CLEANUP` | 关闭 | 仅在统一目录下设为 `1` 生效。启动时及每小时直接删除不符合 LiteNVR 文件布局的普通文件。仅限专用目录，切勿用于共享目录 |
 | `NVR_MERGE_DIR` | `<当前工作目录>/data/record-merges` | 未指定统一目录时的 MP4 合并输出目录 |
@@ -93,19 +103,17 @@ NVR 在首个设备开始录制前创建缺失的数据目录和归档目录。�
 
 1. `./nvr --data-dir DIR` 或 `./start.sh run --data-dir DIR` 优先。
 2. 未传命令行参数时使用非空的 `NVR_DATA_DIR`。建议使用绝对路径，安装包脚本会先切换到安装目录。
-3. 两者都未设置时，数据库位于工作目录的 `nvr.db`，录像放在工作目录的 `data/records/`，合并目录可通过 `NVR_MERGE_DIR` 指定。此时专用目录清理不运行。
+3. 两者都未设置时，录像放在工作目录的 `data/records/`，合并目录可通过 `NVR_MERGE_DIR` 指定。此时专用目录清理不运行。
 
 | 统一目录内的位置 | 用途 | 清理方式 |
 | --- | --- | --- |
-| `nvr.db` 和对应的 WAL、SHM、journal 文件 | 用户、设备、设置、录像索引、任务等 | 由数据库管理 |
 | `records/<设备 ID>/...` | 归档 TS 分片 | 按「设置 → 录制清理」的保留天数及容量策略处理 |
 | `record-merges/<任务 UUID>/` | 合并过程文件和最终的 `recording.mp4` | 合并完成后按 `NVR_MERGE_TTL_HOURS` 到期，删除任务不影响原始录像 |
 | `www/` | ZLM 直播 HLS 分片和播放列表 | 由 ZLM 维护 |
-| `nvr.log`、`nvr.log.prev` | 安装包后台方式启动的日志 | `./start.sh start` 启动时轮换，前台模式输出至终端 |
 
 目录清理独立于录像保留和合并到期策略。它按[文件布局](../nvr/src/storage/mod.rs)识别文件，保留符合布局但尚未入库的 TS 分片，跳过符号链接和其他文件系统。新增持久化文件类型时，先登记布局并补上保留测试。
 
-**迁移已有数据**时，先停服，备份数据库及配套文件、录像和合并目录，再复制到新位置。已有录像索引保存绝对路径。Docker 部署可调整宿主机挂载源，保留容器内路径。启用清理前先检查目录内容，备份应放在该目录外。更换到空目录会使用新数据库，不会自动导入旧数据。
+**迁移已有数据**时，先停服，备份数据库及配套文件、录像和合并目录，再复制到新位置。已有录像索引保存绝对路径。Docker 部署可调整宿主机挂载源，保留容器内路径。启用清理前先检查目录内容，备份应放在该目录外。旧版升级时，将录像目录里的 `nvr.db` 及配套的 `-wal`、`-shm`、`-journal` 文件一起移到 `NVR_DB_DIR`，不要覆盖已有库。若旧文件仍在录像目录，服务会拒绝启动。
 
 实现见 [启动脚本](../packaging/common/start.sh)、[路径配置](../nvr/src/config/mod.rs)、[合并任务](../nvr/src/record_merge/mod.rs) 和 [录像设计](agents-dot-md/design-recorder.md)。
 
@@ -124,7 +132,7 @@ NVR 在首个设备开始录制前创建缺失的数据目录和归档目录。�
 | `DISPLAY` | 继承系统环境 | X11 屏幕采集的显示地址，例如 `:0`、`:99`；还需对应显示服务可访问 |
 | `YT_DLP_BIN` | `yt-dlp`，由 `PATH` 查找 | 直播平台页面解析使用的外部程序路径。离线包不附带该程序；不使用此功能时不需要设置 |
 
-API 监听 `18080`，ZLM HTTP 监听 `8553`。当前未实现 `NVR_API_PORT` 和 `NVR_DB_URL`。数据库位置由统一存储目录决定，设备的录像开关和保留策略在后台设置。
+API 监听 `18080`，ZLM HTTP 监听 `8553`。当前未实现 `NVR_API_PORT` 和 `NVR_DB_URL`。数据库位置由 `NVR_DB_DIR` 单独指定，设备的录像开关和保留策略在后台设置。
 
 ## ASR、检测与语音合成
 

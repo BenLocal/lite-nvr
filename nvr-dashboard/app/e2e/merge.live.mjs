@@ -55,7 +55,7 @@ try {
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/nvr/logo.svg')
   await expect(page.getByRole('link', { name: 'LiteNVR' })).toBeVisible()
   await click('存储目录')
-  await expect(page.getByText('系统数据库')).toBeVisible()
+  await expect(page.getByText('系统数据库')).toHaveCount(0)
   await page.getByRole('button', { name: /合并任务 record-merges/ }).click()
   await expect(page.getByRole('link', { name: '下载 MP4' })).toHaveCount(2)
   const search = page.getByRole('searchbox', { name: '筛选列表' })

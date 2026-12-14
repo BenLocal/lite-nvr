@@ -57,7 +57,7 @@
 - `record_merge_tasks` 保存任务快照。Tokio 单任务串行执行，重启后从头执行未完成的任务。排队和执行期间，自动清理跳过源片段，手动删除整批拒绝。任务结束后按原保留规则清理，重试前重新检查源文件。
 - 运行环境的 PATH 需包含 FFmpeg。使用 concat 和流复制生成 MP4，跳过时间空档，不转码。分辨率、编码或音频参数不一致会失败。ZLM 首帧可能有重复 DTS，允许 FFmpeg 自动修正，合并后校验轨道和时长。
 - 按时间创建时先保存任务。后台每 5 秒检查一次，结束时间到达后等尾片入库，最多等到结束时间后 120 秒。届时有片段就合并已有部分，完全没有录像则标记失败，允许重试。等待期间其他任务仍可执行。
-- 启动参数 `--data-dir DIR` 优先于 `NVR_DATA_DIR`。指定后，数据库、归档、合并输出和直播 HLS 分别使用目录内的 `nvr.db`、`records/`、`record-merges/` 和 `www/`。新目录不会自动导入旧数据。
+- 启动参数 `--data-dir DIR` 优先于 `NVR_DATA_DIR`。SQLite 使用独立的 `NVR_DB_DIR/nvr.db`（默认与可执行文件同目录）。指定存储目录后，归档、合并输出和直播 HLS 分别使用目录内的 `records/`、`record-merges/` 和 `www/`。新目录不会自动导入旧数据。
 - 未指定统一目录时，合并文件位于 `NVR_MERGE_DIR`（默认 `<cwd>/data/record-merges`）。`NVR_MERGE_TTL_HOURS` 指定完成后保留的正整数小时数，默认 24。到期停止下载，每 30 秒清理文件，保留已过期任务记录。删除任务不删除源录像。
 
 运行 `make e2e-merge` 验证关停入库、重启恢复和真实浏览器多设备下载。需要安装前端依赖、Playwright Chromium、FFmpeg、ffprobe，并释放本机 NVR 和 ZLM 端口。可用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome。

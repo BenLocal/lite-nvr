@@ -120,7 +120,7 @@ ldd ./bin/nvr
 ### 端口与数据位置
 
 - 端口：管理后台和 API 为 18080；内置 ZLM 的 HTTP、RTSP、RTMP 分别为 8553、8554、8555。启动前确认没有被占用：`netstat -ltn | grep -E ':(18080|8553|8554|8555) '`。板上已有的录播服务可能占用 80、554、1935 等端口，与 NVR 不冲突，不要停止它们。
-- 数据：使用 `NVR_DATA_DIR` 统一保存数据库、录像、合并文件和直播 HLS，详见[环境变量配置](environment-variables.md)。
+- 数据：使用 `NVR_DATA_DIR` 保存录像、合并文件和直播 HLS，详见[环境变量配置](environment-variables.md)。
 
 ### 启动
 
@@ -144,7 +144,9 @@ metrics: host Linux (Buildroot 2018.02-rc3) 5.10.252-... (Rockchip RK3588 EVB1 L
 |---|---|
 | `RUST_LOG` | 日志级别，默认 `info`；如 `ffmpeg_bus=debug` |
 | `NVR_ZLM_RTSP_PORT` | RTSP 监听端口，默认 8554；端口冲突时可改为其他非零 TCP 端口 |
-| `NVR_DATA_DIR` | 统一数据目录，启动时自动创建。未设置时数据库位于安装目录，录像使用 `安装目录/data/records` |
+| `NVR_LOG_DIR` | 应用日志目录，默认是 `bin/logs/`，需放在录像目录外 |
+| `NVR_DB_DIR` | SQLite 数据库目录，默认是可执行文件所在的 `bin/`，需放在录像目录外 |
+| `NVR_DATA_DIR` | 录像存储目录，启动时自动创建。未设置时使用 `安装目录/data/records` |
 | `FFMPEG_BUS_ENCODER_QUEUE_FRAMES` | 编码器前的帧队列长度，默认 8；路数与内存见 [rockchip-capacity.md](rockchip-capacity.md) |
 | `FFMPEG_BUS_DISABLE_HWDEC=1` | 强制软件解码，排查硬解问题时用 |
 | `DETECT_MODELS_DIR` / `ASR_MODELS_DIR` | 检测 / ASR 模型目录，默认在安装目录下的 `third_party/` |
@@ -163,6 +165,8 @@ wget -q -O - --header "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/api/
 后台地址为 `http://<板子地址>:18080/nvr/`，默认账号 `admin` / `admin`，部署后应修改密码。
 
 ### 原地升级
+
+升级前确认数据库路径。旧版使用安装根目录时，将 `NVR_DB_DIR` 指向该目录。旧库在录像目录内时，请先按[迁移说明](environment-variables.md#存储目录与清理)移出。
 
 在开发机重新打包并上传后，停止 NVR，把新包解压到**同一个**安装根目录，覆盖 `bin/`、`lib/`、`ffmpeg/` 和 `start.sh`；`nvr.db*` 和 `data/` 不在包里，会原样保留，设备配置和录像不会丢失：
 

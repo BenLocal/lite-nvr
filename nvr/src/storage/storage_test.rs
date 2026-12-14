@@ -4,6 +4,8 @@ use super::*;
 fn cleanup_keeps_media_database_and_external_files() {
     let dir = std::env::temp_dir().join(format!("storage-{}", uuid::Uuid::new_v4()));
     let root = dir.join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    assert!(open_root(&root).is_err());
     let keep = [
         "nvr.db",
         "nvr.db-wal",

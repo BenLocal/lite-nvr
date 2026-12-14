@@ -39,6 +39,9 @@ class RecordingMergeTest(unittest.TestCase):
         env = dict(os.environ, NVR_GB_ENABLE="0", PATH=f"{self.work}:{os.environ['PATH']}",
                    NVR_MERGE_DIR=str(self.work / "exports"), NVR_MERGE_TTL_HOURS="1")
         env.pop("NVR_DATA_DIR", None)
+        self.db_path = (self.work.parent if unified else self.work) / "nvr.db"
+        env["NVR_DB_DIR"] = str(self.db_path.parent)
+        env["NVR_LOG_DIR"] = str(self.db_path.parent / "logs")
         env["NVR_STORAGE_CLEANUP"] = "1" if cleanup else "0"
         if unified:
             env["NVR_DATA_DIR"] = str(self.work)
@@ -72,7 +75,7 @@ class RecordingMergeTest(unittest.TestCase):
 
     def seed(self):
         stamp = "2026-01-01T00:00:00Z"
-        with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+        with closing(sqlite3.connect(self.db_path)) as db:
             device = dict(id="test", name="测试", input_type="file", record=False,
                           input_value=str(ROOT / "e2e/test.mp4"), description="",
                           created_at=stamp, updated_at=stamp)
@@ -114,6 +117,8 @@ class RecordingMergeTest(unittest.TestCase):
             (outside / "keep.txt").touch()
             (self.work / "link").symlink_to(outside)
             with self.server(unified=True):
+                self.assertTrue(self.db_path.is_file())
+                self.assertFalse(list(self.work.glob("nvr.db*")))
                 self.assertTrue(junk.exists())
                 self.assertFalse(self.api("/system/storage")["cleanup"])
             with self.server(unified=True, cleanup=True):
@@ -140,7 +145,7 @@ class RecordingMergeTest(unittest.TestCase):
             with self.server(unified=True):
                 pass
             self.seed()
-            with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+            with closing(sqlite3.connect(self.db_path)) as db:
                 device = json.loads(db.execute("SELECT value FROM kvs WHERE module='device'").fetchone()[0])
                 device.update(id="other", name="门口")
                 db.execute("INSERT INTO kvs(module,key,sub_key,value) VALUES('device','other','',?)",
@@ -175,7 +180,7 @@ class RecordingMergeTest(unittest.TestCase):
                 # An unavailable range must not block a later ready job.
                 ready = self.api(TASKS, dict(body, start_time=1700000600, end_time=1700000602))
                 self.wait_status(TASKS + "/" + ready["id"], "completed")
-            with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+            with closing(sqlite3.connect(self.db_path)) as db:
                 db.execute("UPDATE record_segments SET start_time=?,duration=4 WHERE id='0'", (end-7,))
                 db.commit()
             with self.server():
@@ -183,7 +188,7 @@ class RecordingMergeTest(unittest.TestCase):
                 with self.assertRaises(HTTPError) as err:
                     self.api("/playback/segments/delete", {"ids": ["0"]})
                 err.exception.close()
-            with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+            with closing(sqlite3.connect(self.db_path)) as db:
                 db.execute("UPDATE record_segments SET start_time=?,duration=4 WHERE id='1'", (end-3,))
                 db.commit()
             with self.server():
@@ -280,7 +285,7 @@ class RecordingMergeTest(unittest.TestCase):
                 missing = self.api(TASKS, dict(timed, start_time=1700000602))
                 self.wait_status(TASKS + "/" + missing["id"], "failed")
             # Advance the stored deadline while the server is stopped.
-            with closing(sqlite3.connect(self.work / "nvr.db")) as db:
+            with closing(sqlite3.connect(self.db_path)) as db:
                 completed["expires_at"] = 1
                 db.execute("UPDATE record_merge_tasks SET expires_at=1, snapshot=? WHERE id=?",
                            (json.dumps(completed), completed["id"]))

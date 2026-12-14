@@ -17,8 +17,7 @@ const folders = [
   { name: 'www', title: '直播分片', icon: 'pi-wifi', tone: 'mint' },
 ]
 const descriptions: Record<string, string> = {
-  'nvr.db': '系统数据库', 'nvr.db-wal': '预写日志', 'nvr.db-shm': '共享内存',
-  'nvr.db-journal': '回滚日志', 'nvr.log': '运行日志', 'nvr.log.prev': '上次运行日志',
+  'nvr.log': '运行日志', 'nvr.log.prev': '上次运行日志',
 }
 const labels = ref<string[]>([])
 const shortcuts = computed(() => parts.value.length ? [] : folders.filter(folder =>
@@ -97,7 +96,7 @@ onMounted(() => load([]))
               <tr v-for="item in rows" :key="item.name">
                 <td>
                   <div class="entry">
-                    <i class="pi" aria-hidden="true" :class="item.directory ? 'pi-folder' : item.name === 'nvr.db' ? 'pi-database' : item.segment_id || item.name.endsWith('.mp4') ? 'pi-video' : 'pi-file'" />
+                    <i class="pi" aria-hidden="true" :class="item.directory ? 'pi-folder' : item.segment_id || item.name.endsWith('.mp4') ? 'pi-video' : 'pi-file'" />
                     <div>
                       <button v-if="item.directory" type="button" @click="load([...parts, item.name], [...labels, item.label || item.name])">
                         {{ item.label || item.name }}

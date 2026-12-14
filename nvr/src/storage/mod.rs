@@ -83,11 +83,10 @@ fn open_root(path: &Path) -> Result<OwnedFd> {
         "需要独立的存储目录"
     );
     let fd = fs::open(path, flags(), Mode::empty())?;
-    let db = fs::statat(&fd, "nvr.db", AtFlags::SYMLINK_NOFOLLOW)?;
-    ensure!(
-        FileType::from_raw_mode(db.st_mode) == FileType::RegularFile,
-        "存储目录缺少数据库"
-    );
+    // Require the media layout created at startup before browsing or sweeping.
+    for name in ["records", "record-merges", "www"] {
+        child(&fd, name.as_ref())?;
+    }
     Ok(fd)
 }
 
