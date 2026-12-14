@@ -10,15 +10,29 @@ use ffmpeg_next::software::scaling::flag::Flags;
 /// Returns `(rgb24_bytes, width, height)` with `rgb24_bytes.len() == w*h*3`
 /// (row padding from the scaler's stride is removed).
 pub fn to_rgb(frame: &RawVideoFrame) -> anyhow::Result<(Vec<u8>, u32, u32)> {
-    let w = frame.width();
-    let h = frame.height();
+    scaled_rgb(frame, frame.width(), frame.height())
+}
+
+pub(crate) fn scaled_rgb(
+    frame: &RawVideoFrame,
+    w: u32,
+    h: u32,
+) -> anyhow::Result<(Vec<u8>, u32, u32)> {
     if w == 0 || h == 0 {
         anyhow::bail!("zero-sized frame");
     }
     let src = frame.as_video();
 
     // Same Context::get arg order + Flags path the encoder uses (encoder.rs:531).
-    let ctx = Context::get(src.format(), w, h, Pixel::RGB24, w, h, Flags::empty())?;
+    let ctx = Context::get(
+        src.format(),
+        frame.width(),
+        frame.height(),
+        Pixel::RGB24,
+        w,
+        h,
+        Flags::empty(),
+    )?;
     let mut scaler = Scaler::new(ctx);
 
     // `Video::empty()` — the scaler allocates the destination (encoder idiom).

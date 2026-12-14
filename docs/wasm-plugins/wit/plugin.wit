@@ -1,0 +1,64 @@
+package litenvr:plugin@0.1.0;
+
+interface processor {
+    record image {
+        width: u32,
+        height: u32,
+        rgb: list<u8>,
+    }
+
+    variant payload {
+        video(image),
+        audio(list<f32>),
+        detections(string),
+        transcript(string),
+    }
+
+    record sample {
+        sequence: u64,
+        time-ms: u64,
+        discontinuity: bool,
+        data: payload,
+    }
+
+    record event {
+        name: string,
+        value: string,
+    }
+
+    record output {
+        events: list<event>,
+        processed-audio: option<list<f32>>,
+    }
+
+    configure: func(settings: string) -> result<_, string>;
+    process: func(input: sample) -> result<output, string>;
+    flush: func() -> result<output, string>;
+}
+
+world plugin {
+    export processor;
+}
+
+// Optional inference extension. The host owns the model and the current frame.
+interface inference {
+    variant operation {
+        classify,
+        chat(string),
+    }
+    record request {
+        id: u64,
+        action: operation,
+    }
+    record notice {
+        name: string,
+        value: string,
+    }
+    take-request: func() -> option<request>;
+    complete: func(id: u64, status: string, body: string) -> result<list<notice>, string>;
+}
+
+world plugin-ai {
+    include plugin;
+    export inference;
+}

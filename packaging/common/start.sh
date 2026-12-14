@@ -39,13 +39,13 @@ if [ -f "$root/share/alsa/alsa.conf" ]; then
     export ALSA_CONFIG_DIR="${ALSA_CONFIG_DIR:-$root/share/alsa}"
 fi
 
-# PIDs of nvr hosts. The host manages its RKLLM worker, which uses the same binary.
+# PIDs of nvr hosts. The host manages worker processes that use the same binary.
 nvr_pids() {
     for p in /proc/[0-9]*; do
         case "$(readlink "$p/exe" 2>/dev/null)" in
             "$bin" | "$bin (deleted)")
                 first_arg=$(tr '\000' '\n' 2>/dev/null < "$p/cmdline" | sed -n '2p')
-                [ "$first_arg" = "--nvr-rkllm-worker" ] && continue
+                case "$first_arg" in --nvr-rkllm-worker|--nvr-rknn-worker|--nvr-plugin-worker) continue ;; esac
                 echo "${p#/proc/}"
                 ;;
         esac

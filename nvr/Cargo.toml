@@ -33,6 +33,10 @@ ffmpeg-next = { workspace = true }
 # JPEG snapshots of decoded frames (already in the tree via nvr-detect).
 image = { workspace = true, features = ["jpeg"] }
 nvr-db = { path = "../nvr-db" }
+nvr-plugin = { path = "../crates/nvr-plugin" }
+nvr-rknn = { path = "../crates/nvr-rknn" }
+base64 = { workspace = true }
+sha2 = { workspace = true }
 nvr-dashboard = { path = "../nvr-dashboard" }
 nvr-asr = { path = "../crates/nvr-asr" }
 # On-board LLM; only built for Rockchip (`rockchip` feature).
@@ -53,7 +57,7 @@ rszlm = { workspace = true }
 rszlm-tokio-async = { workspace = true }
 uuid = { workspace = true }
 turso = { workspace = true }
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 harsh = { workspace = true }
 md5 = { workspace = true }
 # Record-segment transport backends (blocking clients, driven via spawn_blocking).

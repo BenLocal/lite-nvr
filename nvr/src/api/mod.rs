@@ -6,6 +6,7 @@ pub(crate) fn start_api_server(
     detect_hub: &'static crate::detect::hub::DetectHub,
     cancel: CancellationToken,
     port: u16,
+    plugins: std::sync::Arc<crate::plugin::Manager>,
 ) {
     tokio::spawn(async move {
         let api = Router::new();
@@ -16,6 +17,7 @@ pub(crate) fn start_api_server(
             .nest("/playback", crate::handler::playback::playback_router())
             .nest("/user", crate::handler::user::user_router())
             .nest("/pipe", crate::handler::media_pipe::media_pipe_router())
+            .nest("/plugins", crate::plugin::api::router(plugins))
             .nest("/system", crate::handler::system::system_router())
             .nest("/gb", crate::gb::api::gb_router())
             .nest("/transport", crate::transport::api::transport_router())

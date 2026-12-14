@@ -18,6 +18,8 @@ members = [
     "crates/xiaomi",
     "crates/nvr-yt-dlp",
     "crates/nvr-recorder",
+    "crates/nvr-plugin",
+    "crates/nvr-rknn",
     "crates/nvr-onvif",
     "crates/nvr-hdmiout",
     "examples/dummy-camera",
@@ -28,6 +30,7 @@ resolver = "1"
 
 [workspace.dependencies]
 tempfile = "3"
+wasmtime = { version = "48.0.11", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "anyhow"] }
 # Media
 ffmpeg-next = { version = "8" }
 rszlm = { git = "https://github.com/BenLocal/rszlm.git" }

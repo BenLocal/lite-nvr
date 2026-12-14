@@ -25,6 +25,7 @@ mod llm;
 mod manager;
 mod metrics;
 mod onvif;
+mod plugin;
 mod program;
 mod proxy;
 mod record_merge;
@@ -79,6 +80,8 @@ fn init_logging(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 fn main() {
+    plugin::worker::run_if_requested();
+    nvr_rknn::run_worker_if_requested();
     #[cfg(feature = "rockchip")]
     nvr_rkllm::run_worker_if_requested();
     run()
@@ -166,7 +169,8 @@ async fn run() {
 
     // start api server
     let cancel_clone = cancel.clone();
-    api::start_api_server(detect_hub, cancel_clone, 18080);
+    let plugins = plugin::Manager::restore(&db_url, cancel.child_token()).await;
+    api::start_api_server(detect_hub, cancel_clone, 18080, plugins.clone());
 
     loop {
         tokio::select! {
@@ -190,6 +194,7 @@ async fn run() {
     // device pipes; GB is best-effort.
     log::info!("shutting down: stopping media producers…");
     let teardown = async {
+        plugins.shutdown().await;
         // Not a ZLM producer, but its runtime must be idle before exit.
         #[cfg(feature = "rockchip")]
         {
