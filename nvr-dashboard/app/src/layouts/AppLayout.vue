@@ -9,6 +9,7 @@ import { logout as logoutRequest } from '../api/user'
 import { useAuth } from '../composables/useAuth'
 import { useAppToast } from '../utils/toast'
 
+const logo = `${import.meta.env.BASE_URL}logo.svg`
 const router = useRouter()
 const { logout } = useAuth()
 const confirm = useConfirm()
@@ -91,10 +92,8 @@ function onLogoutRequest() {
           @click="toggleSidebar"
         />
         <router-link to="/" class="topbar-brand">
-          <div class="topbar-logo">
-            <i class="pi pi-video" />
-          </div>
-          <span class="topbar-title">NVR Console</span>
+          <img class="topbar-logo" :src="logo" alt="" />
+          <span class="topbar-title">LiteNVR</span>
         </router-link>
       </div>
 
@@ -214,16 +213,10 @@ function onLogoutRequest() {
 }
 
 .topbar-logo {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   width: 2rem;
   height: 2rem;
   border-radius: 0.5rem;
-  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
   box-shadow: 0 2px 8px rgb(59 130 246 / 30%);
-  font-size: 1rem;
-  color: white;
 }
 
 .topbar-title {
