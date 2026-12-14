@@ -28,6 +28,15 @@ import {
   usePlayerPreference,
 } from '../composables/usePlayerPreference'
 
+const sections = [
+  { id: 'player', label: '播放器', icon: 'pi-play-circle' },
+  { id: 'transport', label: '录像转存', icon: 'pi-upload' },
+  { id: 'cleanup', label: '录制清理', icon: 'pi-trash' },
+  { id: 'security', label: '账户安全', icon: 'pi-shield' },
+  { id: 'users', label: '用户管理', icon: 'pi-users' },
+]
+const activeSection = ref('player')
+
 const appToast = useAppToast()
 const confirm = useConfirm()
 const { playerBackend } = usePlayerPreference()
@@ -219,17 +228,37 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="content-section">
-    <div class="page-header">
-      <div class="header-content">
-        <h1 class="page-title">设置</h1>
-        <p class="page-subtitle">配置播放器、录像转存和账户安全</p>
-      </div>
-    </div>
+  <div class="content-section settings-layout">
+    <aside class="settings-sidebar">
+      <h1 class="page-title">设置</h1>
+      <nav aria-label="设置分类">
+        <button
+          v-for="section in sections"
+          :key="section.id"
+          type="button"
+          :aria-current="activeSection === section.id ? 'true' : undefined"
+          @click="activeSection = section.id"
+        >
+          <i :class="['pi', section.icon]" aria-hidden="true" />
+          {{ section.label }}
+        </button>
+      </nav>
+      <Select
+        v-model="activeSection"
+        class="settings-picker"
+        aria-label="设置分类"
+        :options="sections"
+        option-label="label"
+        option-value="id"
+        size="small"
+      />
+    </aside>
 
-    <TransportSettings />
+    <section v-if="activeSection === 'transport'" class="settings-pane">
+      <TransportSettings />
+    </section>
 
-    <Card class="data-card settings-card">
+    <Card v-show="activeSection === 'player'" class="data-card settings-pane">
       <template #header>
         <div class="card-header">
           <i class="pi pi-play-circle card-header-icon" />
@@ -239,9 +268,10 @@ onMounted(async () => {
       <template #content>
         <div class="form-horizontal">
           <div class="field">
-            <label for="player">播放方式</label>
+            <span id="player-label" class="field-label">播放方式</span>
             <Select
               id="player"
+              aria-labelledby="player-label"
               v-model="player"
               :options="playerOptions"
               option-label="label"
@@ -267,7 +297,7 @@ onMounted(async () => {
       </template>
     </Card>
 
-    <Card class="data-card settings-card">
+    <Card v-show="activeSection === 'cleanup'" class="data-card settings-pane">
       <template #header>
         <div class="card-header">
           <i class="pi pi-trash card-header-icon" />
@@ -347,7 +377,7 @@ onMounted(async () => {
       </template>
     </Card>
 
-    <Card class="data-card settings-card">
+    <Card v-show="activeSection === 'security'" class="data-card settings-pane">
       <template #header>
         <div class="card-header">
           <i class="pi pi-shield card-header-icon" />
@@ -357,7 +387,7 @@ onMounted(async () => {
       <template #content>
         <div class="form-horizontal">
           <div class="field">
-            <label>当前账号</label>
+            <span class="field-label">当前账号</span>
             <span class="mono-text">{{ currentUsername || '-' }}</span>
           </div>
 
@@ -411,7 +441,7 @@ onMounted(async () => {
       </template>
     </Card>
 
-    <Card class="data-card settings-card">
+    <Card v-show="activeSection === 'users'" class="data-card settings-pane">
       <template #header>
         <div class="card-header">
           <i class="pi pi-users card-header-icon" />
@@ -509,13 +539,131 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.settings-card {
-  max-width: 44rem;
+.settings-layout {
+  display: grid;
+  grid-template-columns: 13.375rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  border: 1px solid rgb(148 163 184 / 15%);
+  border-radius: 0.75rem;
+  overflow: hidden;
+  background: rgb(15 23 42 / 32%);
 }
 
-/* keep 10px between stacked setting cards (global .data-card has no margin) */
-.settings-card + .settings-card {
-  margin-top: 10px;
+.settings-sidebar {
+  padding: 0.75rem;
+  background: rgb(15 23 42 / 55%);
+  border-right: 1px solid rgb(148 163 184 / 15%);
+  overflow-y: auto;
+}
+
+.settings-sidebar h1 {
+  margin: 0.5rem 0.625rem 1rem;
+  font-size: 1rem;
+}
+
+.settings-sidebar nav {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.settings-sidebar button {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.25rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: #94a3b8;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.settings-sidebar button:hover {
+  background: rgb(148 163 184 / 10%);
+  color: #e2e8f0;
+}
+
+.settings-sidebar button[aria-current] {
+  background: rgb(56 189 248 / 13%);
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.settings-sidebar button[aria-current] i {
+  color: #38bdf8;
+}
+
+.settings-sidebar button:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 1px;
+}
+
+.settings-sidebar .settings-picker {
+  display: none;
+}
+
+.settings-pane {
+  overflow-y: auto;
+  padding: 1.75rem;
+  min-width: 0;
+}
+
+.settings-pane.data-card,
+.settings-pane :deep(.transport-settings) {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.settings-pane :deep(.p-card-header) {
+  padding: 0 0 1rem;
+  border-bottom: 1px solid rgb(148 163 184 / 15%);
+}
+
+.settings-pane :deep(.p-card-content) {
+  padding: 1.25rem 0 0;
+}
+
+.settings-pane .form-horizontal {
+  max-width: 40rem;
+}
+
+@media (width <= 768px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .settings-sidebar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-right: 0;
+    border-bottom: 1px solid rgb(148 163 184 / 15%);
+  }
+
+  .settings-sidebar h1 {
+    margin: 0 0.25rem;
+  }
+
+  .settings-sidebar nav {
+    display: none;
+  }
+
+  .settings-sidebar .settings-picker {
+    display: inline-flex;
+    min-width: 9rem;
+  }
+
+  .settings-pane {
+    padding: 1rem;
+  }
 }
 
 .settings-field {

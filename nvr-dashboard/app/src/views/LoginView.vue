@@ -113,7 +113,7 @@ async function onSubmit(event: { valid: boolean; values: Record<string, unknown>
           <div class="field">
             <label for="password">密码</label>
             <Password
-              id="password"
+              input-id="password"
               name="password"
               placeholder="请输入密码"
               :feedback="false"

@@ -58,6 +58,7 @@
 
 .header-content {
   flex: 1;
+  padding-left: 5px;
 }
 
 .page-title {
@@ -236,7 +237,7 @@
   gap: 0.5rem;
 }
 
-.field label {
+.field :is(label, .field-label) {
   font-size: 0.8125rem;
   font-weight: 500;
   color: #cbd5e1;
@@ -281,7 +282,7 @@
   min-width: 0;
 }
 
-.form-horizontal .field > label {
+.form-horizontal .field > :is(label, .field-label) {
   grid-row: 1;
   grid-column: 1;
 }
@@ -327,7 +328,7 @@
   }
 
   .form-horizontal .field > *,
-  .form-horizontal .field > label {
+  .form-horizontal .field > :is(label, .field-label) {
     grid-column: 1;
   }
 

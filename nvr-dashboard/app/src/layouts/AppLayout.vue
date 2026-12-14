@@ -391,7 +391,7 @@ function onLogoutRequest() {
   margin-top: var(--layout-topbar-height);
   height: calc(100vh - var(--layout-topbar-height));
   overflow: hidden;
-  padding: 1.5rem;
+  padding: 8px;
   transition: margin-left 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -400,11 +400,9 @@ function onLogoutRequest() {
 }
 
 .layout-main {
-  max-width: 1400px;
+  width: 100%;
   height: 100%;
-  margin: 0 auto;
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 
 :global(body.p-overflow-hidden) .layout-main {

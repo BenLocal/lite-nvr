@@ -200,8 +200,8 @@ onMounted(load)
         <Message v-if="$form.name?.invalid" severity="error" size="small">{{ $form.name.error?.message }}</Message>
       </div>
       <div class="field">
-        <label for="transport-kind">协议</label>
-        <Select input-id="transport-kind" v-model="kind" :options="kindOptions" option-label="label" option-value="value" class="field-input" />
+        <span id="transport-kind-label" class="field-label">协议</span>
+        <Select input-id="transport-kind" aria-labelledby="transport-kind-label" v-model="kind" :options="kindOptions" option-label="label" option-value="value" class="field-input" />
       </div>
       <Message v-if="kind === 'smb' && !smbEnabled" severity="warn">当前服务器未启用 SMB 转存，可保存配置，启用后方可使用。</Message>
       <div class="field">

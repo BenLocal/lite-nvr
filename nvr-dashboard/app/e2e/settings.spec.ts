@@ -68,21 +68,26 @@ test('settings saves player, cleanup policy and manages users', async ({ page })
   await page.goto('/nvr/settings')
   await expect(page.getByRole('heading', { name: '设置' })).toBeVisible()
 
+  const sidebar = page.getByRole('navigation', { name: '设置分类' })
   // Player setting
-  const playerCard = page.locator('.settings-card', { hasText: '播放器' })
-  await playerCard.locator('#player').click()
+  const playerCard = page.locator('.settings-pane', { hasText: '播放器' })
+  await playerCard.getByRole('combobox', { name: '播放方式' }).click()
   await page.getByRole('option', { name: '自动' }).click()
   await playerCard.getByRole('button', { name: '保存' }).click()
   await expect.poll(() => savedPlayer).toEqual({ player: 'auto' })
 
   // Cleanup policy
-  const cleanupCard = page.locator('.settings-card', { hasText: '录制清理' })
+  await sidebar.getByRole('button', { name: '录制清理' }).click()
+  await expect(playerCard).toBeHidden()
+  const cleanupCard = page.locator('.settings-pane', { hasText: '录制清理' })
   await cleanupCard.getByLabel('启用定时清理').check()
   await cleanupCard.getByRole('button', { name: '保存' }).click()
   await expect.poll(() => savedCleanup).toMatchObject({ enabled: true })
 
   // User management
-  const usersCard = page.locator('.settings-card', { hasText: '用户管理' })
+  await sidebar.getByRole('button', { name: '用户管理' }).click()
+  await expect(cleanupCard).toBeHidden()
+  const usersCard = page.locator('.settings-pane', { hasText: '用户管理' })
   const adminRow = usersCard.locator('tr', { hasText: 'admin' })
   await expect(adminRow.getByText('当前')).toBeVisible()
   await expect(adminRow.getByRole('button')).toBeDisabled()
