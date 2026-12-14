@@ -282,6 +282,22 @@ clean:
 clean-frontend:
 	rm -rf $(DASHBOARD_DIR)/dist
 
+# Build the guest in a separate workspace, then wrap it as a WIT component.
+.PHONY: plugin-example e2e-plugin
+plugin-example:
+	RUSTC="$$(rustup which --toolchain stable rustc)" rustup run stable cargo build --release --locked --target wasm32-unknown-unknown --manifest-path docs/wasm-plugins/example/Cargo.toml --target-dir target/plugin-example
+	wasm-tools component new target/plugin-example/wasm32-unknown-unknown/release/litenvr_audio_level.wasm -o target/plugin-example/signal-level.wasm
+	wasm-tools validate target/plugin-example/signal-level.wasm
+	wasm-tools component targets -w plugin docs/wasm-plugins/wit target/plugin-example/signal-level.wasm
+	RUSTC="$$(rustup which --toolchain stable rustc)" rustup run stable cargo build --features inference --release --locked --target wasm32-unknown-unknown --manifest-path docs/wasm-plugins/example/Cargo.toml --target-dir target/plugin-example
+	wasm-tools component new target/plugin-example/wasm32-unknown-unknown/release/litenvr_audio_level.wasm -o target/plugin-example/inference.wasm
+	wasm-tools validate target/plugin-example/inference.wasm
+	wasm-tools component targets -w plugin-ai docs/wasm-plugins/wit target/plugin-example/inference.wasm
+
+e2e-plugin: plugin-example
+	$(MAKE) build BUILD_ARGS="-p nvr"
+	bash -ec 'source scripts/build.sh env >/dev/null; NVR_TEST_COMPONENT="$$PWD/target/plugin-example/signal-level.wasm" NVR_E2E_BROWSER=1 python3 e2e/plugin_test.py'
+
 .PHONY: e2e-merge
 e2e-merge:
 	$(MAKE) build BUILD_ARGS="-p nvr"

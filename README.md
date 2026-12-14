@@ -11,11 +11,12 @@ with a REST API and an embedded Vue 3 dashboard.
 - **Processing**: FFmpeg transcoding, seamless director switching, multi-view compositing, audio mixing
 - **Recording**: time-sliced segments with playback, retention cleanup, FTP/SMB offload
 - **AI**: real-time speech-to-text (sherpa-onnx) and object detection (YOLO / ONNX Runtime)
+- **[WASM plugins](docs/wasm-plugins/README.md)**: analyze RGB frames or mono PCM in isolated Wasmtime workers and view custom events in Settings
 - **Ops**: session auth, SQLite persistence, system metrics, web dashboard
 
 ## Quick Start
 
-Requires Rust (edition 2024), Node.js/npm (the dashboard is built automatically by `build.rs`) and FFmpeg 7.x+ shared libraries.
+Requires Rust 1.95+ (edition 2024), Node.js/npm (the dashboard is built automatically by `build.rs`) and FFmpeg 7.x+ shared libraries.
 
 ```bash
 make install-deps   # download FFmpeg & ZLMediaKit into ./ffmpeg and ./zlm

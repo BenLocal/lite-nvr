@@ -157,6 +157,7 @@ API 监听 `18080`，ZLM HTTP 监听 `8553`。当前未实现 `NVR_API_PORT` 和
 
 | 变量 | 默认值 | 作用和取值 |
 | --- | --- | --- |
+| `NVR_RKNN_MODEL` | 未设置，关闭图像分类 | 由管理员指定单个 RGB 分类模型的绝对路径（`.rknn`）。首次授权请求时加载，需提供 `librknnrt.so` 和 NPU 设备。详见[插件推理](wasm-plugins/rockchip.md) |
 | `NVR_LLM_MODEL` | 未设置，关闭 LLM | `.rkllm` 模型路径；空字符串也视为关闭 |
 | `NVR_LLM_LIB` | `librkllmrt.so` | RKLLM 运行库路径或动态库名，须与模型转换版本兼容 |
 | `NVR_LLM_TEMPLATE` | `qwen` | `qwen` 或 `deepseek-r1`，须与模型匹配 |
