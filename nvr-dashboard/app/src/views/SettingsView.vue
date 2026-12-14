@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import Card from 'primevue/card'
+import PluginSettings from '../components/PluginSettings.vue'
 import StorageSettings from '../components/StorageSettings.vue'
 import TransportSettings from '../components/TransportSettings.vue'
 import Column from 'primevue/column'
@@ -29,14 +30,15 @@ import {
   usePlayerPreference,
 } from '../composables/usePlayerPreference'
 
-const sections = [
+const sections = computed(() => [
   { id: 'player', label: '播放器', icon: 'pi-play-circle' },
   { id: 'transport', label: '录像转存', icon: 'pi-upload' },
   { id: 'storage', label: '存储目录', icon: 'pi-folder-open' },
+  ...(currentUsername.value === 'admin' ? [{ id: 'plugins', label: '插件管理', icon: 'pi-box' }] : []),
   { id: 'cleanup', label: '录制清理', icon: 'pi-trash' },
   { id: 'security', label: '账户安全', icon: 'pi-shield' },
   { id: 'users', label: '用户管理', icon: 'pi-users' },
-]
+])
 const activeSection = ref('player')
 
 const appToast = useAppToast()
@@ -256,6 +258,7 @@ onMounted(async () => {
       />
     </aside>
 
+    <PluginSettings v-if="activeSection === 'plugins' && currentUsername === 'admin'" />
     <StorageSettings v-if="activeSection === 'storage'" />
 
     <section v-if="activeSection === 'transport'" class="settings-pane">

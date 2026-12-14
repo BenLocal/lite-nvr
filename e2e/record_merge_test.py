@@ -39,6 +39,8 @@ class RecordingMergeTest(unittest.TestCase):
         env = dict(os.environ, NVR_GB_ENABLE="0", PATH=f"{self.work}:{os.environ['PATH']}",
                    NVR_MERGE_DIR=str(self.work / "exports"), NVR_MERGE_TTL_HOURS="1")
         env.pop("NVR_DATA_DIR", None)
+        env.pop("NVR_RKNN_MODEL", None)
+        env.pop("NVR_LLM_MODEL", None)
         self.db_path = (self.work.parent if unified else self.work) / "nvr.db"
         env["NVR_DB_DIR"] = str(self.db_path.parent)
         env["NVR_LOG_DIR"] = str(self.db_path.parent / "logs")
