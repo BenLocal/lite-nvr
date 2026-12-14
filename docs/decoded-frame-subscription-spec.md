@@ -77,7 +77,7 @@ pub enum FrameDemand {
 | --- | --- | --- |
 | `ffmpeg-bus` | `Bus::subscribe_video_with(FrameDemand) -> RawFrameReceiver`；`subscribe_video()` 和 `DecoderTask::subscribe(lossless)` 保留，等价于 `Full` | 现有调用方不改 |
 | `media-pipe-core` | `Pipe::subscribe_video_with(FrameDemand)`，原样透传 | 不引入 ZLM 类型 |
-| `nvr` | `nvr/src/frames.rs`：`subscribe(device_id, demand)` 通过 `manager::get_pipe()` 找到 Pipe 订阅；`snapshot_jpeg()` 取下一张已解码画面编码为 JPEG | 截图走这个入口；检测保留自己的启停与重连机制，只把订阅改为 `Image` |
+| `nvr` | `nvr/src/frames/mod.rs`：`subscribe(device_id, demand)` 通过 `manager::get_pipe()` 找到 Pipe 订阅；`snapshot_jpeg()` 取下一张已解码画面编码为 JPEG | 截图走这个入口；检测保留自己的启停与重连机制，只把订阅改为 `Image` |
 | HTTP | `GET /api/device/snapshot/{id}` 返回 `image/jpeg`，最多等 15 秒（覆盖长 GOP） | 走现有会话鉴权，外部进程可用 `?token=` |
 | 指标 | 解码器 `CodecMetrics` 增加 `key_frames_only`（视频解码器运行中且没有 `Full` 订阅方时为 true） | 后台拓扑图的解码节点显示“仅关键帧” |
 
@@ -113,7 +113,7 @@ pub enum FrameDemand {
 | `crates/ffmpeg-bus/src/decoder.rs` | `FrameSubscriber` 记录 `FrameDemand`；`FrameSubscribers` 根据订阅方推导模式；中转任务按模式过滤包，切到全量时从关键帧开始；指标增加送进解码器的包数 |
 | `crates/ffmpeg-bus/src/bus.rs` | 新增 `FrameDemand`、`subscribe_video_with`；`subscribe_decoder()` 带上需求；转码编码器和 `Raw` 输出声明为 `Full` |
 | `crates/media-pipe-core/src/pipe.rs` | 透传 `subscribe_video_with` |
-| `nvr/src/frames.rs`、`nvr/src/handler/device.rs` | 按设备订阅、JPEG 截图及其路由；`nvr` 新增依赖 `image`（仅 jpeg 特性，树中已有） |
+| `nvr/src/frames/mod.rs`、`nvr/src/handler/device.rs` | 按设备订阅、JPEG 截图及其路由；`nvr` 新增依赖 `image`（仅 jpeg 特性，树中已有） |
 | `nvr/src/detect/control.rs` | `start_tap()` 以 `Image` 订阅 |
 | dashboard | 设备拓扑图解码节点显示“仅关键帧”，不新增配置项 |
 | 不新增 | `DetectConfig` 等数据库字段：`key_frames_only` 是运行时推导状态，不持久化 |

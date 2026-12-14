@@ -23,7 +23,7 @@
 | 混音台选取设备音频，生成独立输出总线 | `nvr/src/audiomixer/mod.rs`、`crates/nvr-audio-mixer/src/lib.rs` | 当前发布到 `/mixer/{bus}`，没有注入设备 output |
 | 混音台输入从 ZLM 本机 RTSP 重新拉取、解码 | `device_audio_url()`、`AudioSource::start()` | 在已有设备管线能提供 PCM 时，存在重复封装、取流和解码 |
 | 每个 MixBus 固定 48 kHz、双声道、AAC 128 kbps，并单独编码、发布 | `crates/nvr-audio-mixer/src/bus.rs` | 尚无用户可设的全局音频格式，也没有共享编码包接口 |
-| 设备音频转码参数在 `device.config.output`，设备启动时映射到管线 | `nvr/src/device_output.rs`、`nvr/src/manager.rs` | 当前设备输出和混音台配置是两条独立路径 |
+| 设备音频转码参数在 `device.config.output`，设备启动时映射到管线 | `nvr/src/device_output/mod.rs`、`nvr/src/manager/mod.rs` | 当前设备输出和混音台配置是两条独立路径 |
 | Pipe 已能订阅输入的共享音频解码器 | `Pipe::subscribe_audio()`、`Bus::subscribe_audio_internal()` | 可作为设备原音输入，不必从处理后的设备输出回拉 |
 | 构建 output 先查找原输入对应音轨 | `Bus::build_output()` | 无音轨的视频输入当前不能仅靠改 `include_audio` 添加外部节目音轨 |
 | GB28181、小米采用原生转发路径 | `architecture.md`、`device_output::validate()` | 必须单独接入，不能把普通 Pipe 改完视为全设备完成 |

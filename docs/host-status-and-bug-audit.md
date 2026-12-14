@@ -72,7 +72,7 @@
 ### 中危
 
 6. **设备状态机缺陷：重连循环遇临时错误直接退出，及非重连设备退出后卡死 `starting`**
-   - **位置**：`nvr/src/manager.rs:283-296`、`nvr/src/handler/device.rs:100-101`
+   - **位置**：`nvr/src/manager/mod.rs:283-296`、`nvr/src/handler/device.rs:100-101`
    - **触发条件**：`spawn_reconnecting_device` 中 `device_output::outputs(...)` 返回 `Err`（如混音总线尚未就绪）；或非重连设备（`file`、`x11grab`、`lavfi`）的 `Pipe::start` 正常结束/打开失败。
    - **现象/影响**：前者直接 `break` 退出重连循环，`Entry::ReconnectingPipe`（`pipe = None`）留在 `PIPE_MANAGER`；后者 `Entry::Pipe` 也未被移除。`list_devices` 仅凭 `pipes.contains_key(&device.id)` 判定状态，导致设备永久显示 `"starting"`。
    - **修复方向**：`outputs()` 失败改为退避重试；非重连设备退出后移除表项或区分终态与连接中状态。
@@ -84,7 +84,7 @@
    - **修复方向**：为 `AvOutputStream` 补充 `Drop`（并在 `into_split()` 移交所有权时置空指针）。
 
 8. **M3U8 播放列表在走 `Authorization` 头鉴权时直接回显未校验的 `?token=` 参数**
-   - **位置**：`nvr/src/auth.rs:122`、`nvr/src/handler/playback.rs:388-396, 425, 508-512`
+   - **位置**：`nvr/src/auth/mod.rs:122`、`nvr/src/handler/playback.rs:388-396, 425, 508-512`
    - **触发条件**：请求 `/api/playback/segment-playlist/{id}` 或 `/api/playback/playlist/{device_id}` 时同时携带合法的 `Authorization: Bearer <valid>` 请求头和任意 `?token=<injected>` 查询参数。
    - **现象/影响**：鉴权中间件优先校验 `Bearer` 头并忽略 `?token=`，但 `playback.rs` 的 `uri_suffix()` 直接将未校验的 `query.token` 拼入返回的 M3U8 文本，存在 M3U8 内容/换行指令注入风险。
    - **修复方向**：仅在确实通过 `?token=` 鉴权时回显 token（或从 `Extension<AuthUser>` 获取当前已验证的会话 token），并对拼接值做严格校验/编码。

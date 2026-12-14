@@ -5,12 +5,12 @@ async fn failed_file_removal_preserves_database_record() {
     let db = turso::Builder::new_local(":memory:").build().await.unwrap();
     let conn = db.connect().unwrap();
     conn.execute_batch(include_str!(
-        "../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+        "../../../nvr-db/migrations/20261214_record_merge_tasks.sql"
     ))
     .await
     .unwrap();
     conn.execute_batch(include_str!(
-        "../../nvr-db/migrations/20260317_record_segment.sql"
+        "../../../nvr-db/migrations/20260317_record_segment.sql"
     ))
     .await
     .unwrap();
@@ -45,12 +45,12 @@ async fn size_cleanup_skips_failed_files_and_counts_only_successes() {
     let db = turso::Builder::new_local(":memory:").build().await.unwrap();
     let conn = db.connect().unwrap();
     conn.execute_batch(include_str!(
-        "../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+        "../../../nvr-db/migrations/20261214_record_merge_tasks.sql"
     ))
     .await
     .unwrap();
     conn.execute_batch(include_str!(
-        "../../nvr-db/migrations/20260317_record_segment.sql"
+        "../../../nvr-db/migrations/20260317_record_segment.sql"
     ))
     .await
     .unwrap();
@@ -89,12 +89,12 @@ async fn already_missing_file_can_remove_its_stale_record() {
     let db = turso::Builder::new_local(":memory:").build().await.unwrap();
     let conn = db.connect().unwrap();
     conn.execute_batch(include_str!(
-        "../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+        "../../../nvr-db/migrations/20261214_record_merge_tasks.sql"
     ))
     .await
     .unwrap();
     conn.execute_batch(include_str!(
-        "../../nvr-db/migrations/20260317_record_segment.sql"
+        "../../../nvr-db/migrations/20260317_record_segment.sql"
     ))
     .await
     .unwrap();
@@ -113,12 +113,12 @@ async fn retention_skips_merge_sources_until_all_tasks_finish() {
     let db = turso::Builder::new_local(":memory:").build().await.unwrap();
     let conn = db.connect().unwrap();
     conn.execute_batch(include_str!(
-        "../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+        "../../../nvr-db/migrations/20261214_record_merge_tasks.sql"
     ))
     .await
     .unwrap();
     conn.execute_batch(include_str!(
-        "../../nvr-db/migrations/20260317_record_segment.sql"
+        "../../../nvr-db/migrations/20260317_record_segment.sql"
     ))
     .await
     .unwrap();

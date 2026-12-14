@@ -162,6 +162,12 @@ class RepoInvariantsTest(unittest.TestCase):
                     f"Released migration {sql_file.name} was modified; add a new migration file instead",
                 )
 
+    def test_nvr_module_layout(self):
+        src = ROOT / "nvr" / "src"
+        self.assertEqual(sorted(p.name for p in src.glob("*.rs")), ["main.rs"])
+        for module in re.findall(r"^mod (\w+);", (src / "main.rs").read_text(), re.M):
+            self.assertTrue((src / module / "mod.rs").is_file(), module)
+
     def test_startup_and_teardown_order(self):
         main_rs = (ROOT / "nvr" / "src" / "main.rs").read_text()
         idx_detect = main_rs.find("DetectHub::init")
@@ -200,13 +206,13 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertIn("tokio::time::timeout(", teardown_block)
 
     def test_api_router_auth_and_exempt_paths(self):
-        api_rs = (ROOT / "nvr" / "src" / "api.rs").read_text()
+        api_rs = (ROOT / "nvr" / "src" / "api" / "mod.rs").read_text()
         self.assertIn("crate::auth::require_auth", api_rs)
         self.assertRegex(api_rs, r'\.nest\("/api",\s*api\)')
 
-        auth_rs = (ROOT / "nvr" / "src" / "auth.rs").read_text()
+        auth_rs = (ROOT / "nvr" / "src" / "auth" / "mod.rs").read_text()
         m = re.search(r"const\s+EXEMPT_PATHS:\s*&\[&str\]\s*=\s*&\[([^\]]*)\]", auth_rs)
-        self.assertIsNotNone(m, "EXEMPT_PATHS constant missing in nvr/src/auth.rs")
+        self.assertIsNotNone(m, "EXEMPT_PATHS constant missing in nvr/src/auth/mod.rs")
         paths = re.findall(r'"([^"]+)"', m.group(1))
         self.assertEqual(paths, ["/user/login"])
 

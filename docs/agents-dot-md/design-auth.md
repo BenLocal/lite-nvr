@@ -2,7 +2,7 @@
 
 > 会话 token、免鉴权入口与 `?token=` 取舍；改登录/鉴权前先看。
 
-原设计稿：2026-07-13「Auth: real sessions, API-wide enforcement, user management」（已落地）。实现位置：`nvr/src/auth.rs`、`nvr-db/src/session.rs`、`nvr-db/src/user.rs`、`nvr/src/handler/user.rs`，前端 `src/auth/token.ts`、`src/api/request.ts`。
+原设计稿：2026-07-13「Auth: real sessions, API-wide enforcement, user management」（已落地）。实现位置：`nvr/src/auth/mod.rs`、`nvr-db/src/session.rs`、`nvr-db/src/user.rs`、`nvr/src/handler/user.rs`，前端 `src/auth/token.ts`、`src/api/request.ts`。
 
 ## 一、范围
 

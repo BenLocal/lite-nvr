@@ -233,7 +233,7 @@ def verify_gb_bridge():
 def verify_device_manager():
     from z3 import If
 
-    # Model 4: Bounded check (K=6) of KeyedLocks + SHUTTING_DOWN gate in nvr/src/manager.rs
+    # Model 4: Bounded check (K=6) of KeyedLocks + SHUTTING_DOWN gate in nvr/src/manager/mod.rs
     K = 6
     s = Solver()
     shutting_down = [Bool(f"sd_{t}") for t in range(K + 1)]

@@ -18,10 +18,10 @@
 | `NVR_ZLM_RTSP_PORT` / `NVR_ZLM_RTMP_PORT` | 内嵌 ZLM 端口（默认 `8554` / `8555`），冲突时可改 |
 | `RUST_LOG` | 日志级别，如 `info`、`ffmpeg_bus=debug` |
 
-运行期开关（`NVR_GB_*`、`NVR_RECORD_DIR`、`DETECT_MODELS_DIR`、`ASR_MODELS_DIR` 等）以源码 `std::env::var` 为准。集成测试依赖 `RTSP_TEST_URL`、`ONVIF_TEST_*`、`FTP_TEST_*`、`DETECT_TEST_*`、`ASR_SMOKE_MEDIA`、`XIAOMI_*`、`DISPLAY`（`make xvfb` 起 `:99`），未设置自动跳过。
+运行期开关（`NVR_GB_*`、`NVR_DATA_DIR`、`DETECT_MODELS_DIR`、`ASR_MODELS_DIR` 等）以源码 `std::env::var` 为准。集成测试依赖 `RTSP_TEST_URL`、`ONVIF_TEST_*`、`FTP_TEST_*`、`DETECT_TEST_*`、`ASR_SMOKE_MEDIA`、`XIAOMI_*`、`DISPLAY`（`make xvfb` 起 `:99`），未设置自动跳过。
 
 ## 三、扩展参照：新增一个子系统 HTTP 接口
 1. 核心能力拆成独立 crate 放 `crates/<name>`（加进根 `Cargo.toml`），脱离 ZLM 单测。
 2. `nvr/src/<name>/mod.rs` 写胶水与状态，`api.rs` 写 `<name>_router()`（返回 `ApiJsonResult<T>`）。
-3. `nvr/src/api.rs` 里 `.nest("/<name>", ...)`；往 ZLM 写数据则接入 `main.rs` teardown 链与 `repo_invariants_test.py`。
+3. `nvr/src/api/mod.rs` 里 `.nest("/<name>", ...)`；往 ZLM 写数据则接入 `main.rs` teardown 链与 `repo_invariants_test.py`。
 4. 前端放 `nvr-dashboard/app/src/api/<name>.ts` + 对应 view；手工调试可用 `rest/api.rest`。

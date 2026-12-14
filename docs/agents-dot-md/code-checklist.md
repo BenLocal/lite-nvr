@@ -18,7 +18,7 @@
 ## 3. 新增写 ZLM / FFmpeg 的后台任务必须可取消、可 join，并接入关停链
 - 规则：进程退出时 C 静态析构会立即释放 ZLM/FFmpeg，仍在写数据的线程会触发 use-after-free；新任务接收 `CancellationToken`、保留 `JoinHandle`、接入 `nvr/src/main.rs` teardown（生产者先于 `manager`），并在 `repo_invariants_test.py` 补上顺序断言。替换同 id 源前须先 `stop` 再 `join` 旧 Entry。
 - 反例：`tokio::spawn` 后丢弃句柄，或新增子系统未进 `main.rs` teardown。
-- 正例：参照 `program::shutdown()` / `manager.rs` 操作门串行化替换。
+- 正例：参照 `program::shutdown()` / `manager/mod.rs` 操作门串行化替换。
 - 强制：`repo_invariants_test::test_startup_and_teardown_order`（存量已覆；新增子系统需同步加断言）
 
 ## 4. 异步与边界安全（clippy 未全量启用的部分）
