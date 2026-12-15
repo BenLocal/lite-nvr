@@ -16,12 +16,13 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nvr_plugin::{Input, MAX_WASM};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use tokio::fs;
 
 pub fn router(manager: Arc<Manager>) -> Router {
     Router::new()
         .route("/list", get(list))
+        .route("/bundled", get(bundled))
         .route(
             "/install",
             post(install).layer(DefaultBodyLimit::max(12 << 20)),
@@ -70,13 +71,58 @@ async fn list(State(manager): State<Arc<Manager>>) -> ApiJsonResult<Vec<Item>> {
     ))
 }
 
+fn bundle_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("NVR_PLUGIN_DIR").filter(|v| !v.is_empty()) {
+        return Some(dir.into());
+    }
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    Some(bin.parent()?.join("plugins"))
+}
+
+async fn catalogue() -> Result<Vec<(String, PathBuf)>> {
+    let Some(dir) = bundle_dir() else {
+        return Ok(Vec::new());
+    };
+    let mut entries = match fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut files = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.ends_with(".wasm") && !name.starts_with('.') && entry.file_type().await?.is_file() {
+            files.push((name, entry.path()));
+        }
+    }
+    files.sort_unstable();
+    Ok(files)
+}
+
+async fn bundled() -> ApiJsonResult<Vec<String>> {
+    Ok(ok_json(
+        catalogue()
+            .await?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+    ))
+}
+
 #[derive(Deserialize)]
 struct Upload {
     name: String,
     device: String,
     input: Input,
     settings: serde_json::Value,
-    wasm: String,
+    wasm: Option<String>,
+    bundled: Option<String>,
     #[serde(default)]
     permissions: super::inference::Permissions,
 }
@@ -100,7 +146,22 @@ async fn validate(req: &Upload) -> Result<Vec<u8>> {
         !req.permissions.rknn || matches!(req.input, Input::Video),
         "RKNN 分类需要图像输入"
     );
-    let bytes = STANDARD.decode(&req.wasm)?;
+    let bytes = match (&req.wasm, &req.bundled) {
+        (Some(wasm), None) => STANDARD.decode(wasm)?,
+        (None, Some(name)) => {
+            let (_, path) = catalogue()
+                .await?
+                .into_iter()
+                .find(|(n, _)| n == name)
+                .ok_or_else(|| anyhow::anyhow!("随包插件不存在"))?;
+            ensure!(
+                fs::metadata(&path).await?.len() <= MAX_WASM as u64,
+                "插件超过 8 MiB"
+            );
+            fs::read(path).await?
+        }
+        _ => anyhow::bail!("请选择一个随包插件或上传一个组件"),
+    };
     ensure!(bytes.len() <= MAX_WASM, "插件超过 8 MiB");
     Ok(bytes)
 }

@@ -79,6 +79,15 @@ class PluginTest(unittest.TestCase):
                 db.commit()
             data = Path(os.environ["NVR_TEST_COMPONENT"]).read_bytes()
             with self.server():
+                bundled = self.api("/plugins/bundled")
+                self.assertIn("inference.wasm", bundled)
+                self.assertIn("signal-level.wasm", bundled)
+                for source in [dict(bundled="../signal-level.wasm"),
+                               dict(bundled="signal-level.wasm", wasm="AAAA")]:
+                    with self.assertRaises(HTTPError) as invalid:
+                        self.api("/plugins/install", dict(name="invalid", device="test",
+                                                         settings={}, input="video", **source))
+                    invalid.exception.close()
                 if os.getenv("NVR_E2E_BROWSER") == "1":
                     subprocess.run(["node", "e2e/plugin.live.mjs"], cwd=fixture.ROOT / "nvr-dashboard/app",
                                    env=dict(os.environ, TEST_TOKEN=self.token), check=True, timeout=70)
@@ -89,6 +98,9 @@ class PluginTest(unittest.TestCase):
                 self.assertEqual(self.api("/plugins/list"), [])
                 req["wasm"] = base64.b64encode(data).decode()
                 for kind, event in [("audio", "audio.rms"), ("video", "video.mean")]:
+                    if kind == "video":
+                        del req["wasm"]
+                        req["bundled"] = "signal-level.wasm"
                     req.update(input=kind, name=kind)
                     self.assertEqual(self.api("/plugins/install", req), [dict(name=event, value=0)])
                 for item in self.api("/plugins/list"):

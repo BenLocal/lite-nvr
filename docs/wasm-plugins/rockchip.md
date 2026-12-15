@@ -2,7 +2,7 @@
 
 ## 试用
 
-在仓库根目录执行 [示例构建步骤](README.md#快速试用) 后，将 `target/plugin-example/inference.wasm` 上传到「设置 → 插件管理」。每次安装只绑定一个设备和一种输入。两项权限默认关闭，已有 0.1 插件无需修改。
+使用安装包时，在「设置 → 插件管理 → 安装插件 → 插件来源」选择「随包 · RKNN 分类与 RKLLM 文本生成」。自行构建时，在仓库根目录执行 [示例构建步骤](README.md#快速试用) 后，将 `target/plugin-example/inference.wasm` 上传到「设置 → 插件管理」。每次安装只绑定一个设备和一种输入。两项权限默认关闭，已有 0.1 插件无需修改。
 
 | 输入 | 勾选权限 | 示例行为 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ export NVR_LLM_LIB=/opt/package/lib/librkllmrt.so
 
 ## 异步协议
 
-[WIT](wit/plugin.wit) 保留原有 processor，plugin-ai world 额外导出 inference。没有新增 WASI 或文件系统权限。示例见 [ai.rs](example/src/ai.rs)。
+[WIT](../../plugins/wit/plugin.wit) 保留原有 processor，plugin-ai world 额外导出 inference。没有新增 WASI 或文件系统权限。示例见 [ai.rs](../../plugins/media/src/ai.rs)。
 
 1. 每次 process 结束，宿主调用 take-request，插件可以返回空或一条带 u64 ID 的请求。classify 只能引用本次设备帧。chat 只能提交 UTF-8 文本，最多 1024 字节，间隔至少 10 秒，每次最多请求生成 128 个 token。
 2. 每个绑定只能有一个在途任务，使用 Tokio 异步执行。分类超时 10 秒，生成超时 60 秒。文本仅返回最终回复，不返回推理过程。RKLLM 与问答机器人共享队列，插件侧全局最多一个生成任务。

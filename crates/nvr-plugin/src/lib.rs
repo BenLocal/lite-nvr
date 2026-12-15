@@ -1,11 +1,11 @@
 wasmtime::component::bindgen!({
-    path: "../../docs/wasm-plugins/wit",
+    path: "../../plugins/wit",
     world: "plugin",
 });
 
 mod ai {
     wasmtime::component::bindgen!({
-        path: "../../docs/wasm-plugins/wit",
+        path: "../../plugins/wit",
         world: "plugin-ai",
     });
 }

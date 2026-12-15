@@ -6,7 +6,7 @@ import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
 import Textarea from 'primevue/textarea'
 import { listDevices, type DeviceItem } from '../api/device'
-import { install, plugins, remove, setEnabled, type Plugin, type PluginInput } from '../api/plugins'
+import { bundledPlugins, install, plugins, remove, setEnabled, type Plugin, type PluginInput } from '../api/plugins'
 
 const items = ref<Plugin[]>([])
 const devices = ref<DeviceItem[]>([])
@@ -14,6 +14,12 @@ const editing = ref(false)
 const busy = ref(false)
 const deleting = ref('')
 const file = ref<File>()
+const source = ref('')
+const sources = ref([{ label: '上传本地组件', value: '' }])
+const titles: Record<string, string> = {
+  'signal-level.wasm': '画面亮度与音频电平',
+  'inference.wasm': 'RKNN 分类与 RKLLM 文本生成',
+}
 const name = ref('')
 const device = ref('')
 const input = ref<PluginInput>('video')
@@ -51,6 +57,9 @@ onMounted(async () => {
   try {
     devices.value = await listDevices()
     device.value = devices.value[0]?.id ?? ''
+    for (const value of await bundledPlugins()) {
+      sources.value.push({ label: '随包 · ' + (titles[value] ?? value), value })
+    }
   } catch (e) { error.value = String(e) }
 })
 onUnmounted(() => window.clearInterval(timer))
@@ -68,6 +77,13 @@ async function run(action: () => Promise<unknown>) {
   } finally { busy.value = false }
 }
 
+function selectSource(value: string) {
+  source.value = value
+  file.value = undefined
+  name.value = titles[value] ?? value.replace(/\.wasm$/i, '')
+  resetPermissions()
+}
+
 function selectFile(event: Event) {
   resetPermissions()
   file.value = (event.target as HTMLInputElement).files?.[0]
@@ -75,9 +91,9 @@ function selectFile(event: Event) {
 }
 
 async function submit() {
-  const selected = file.value
+  const selected = source.value || file.value
   if (!selected || !device.value || !name.value.trim()) throw new Error('请选择组件、设备并填写名称')
-  if (selected.size > 8 * 1024 * 1024) throw new Error('组件大小不能超过 8 MiB')
+  if (typeof selected !== 'string' && selected.size > 8 * 1024 * 1024) throw new Error('组件大小不能超过 8 MiB')
   const settings: unknown = JSON.parse(config.value)
   const permissions = { rknn: input.value === 'video' && rknn.value, rkllm: rkllm.value }
   const events = await install({ name: name.value, device: device.value, input: input.value, settings, permissions }, selected)
@@ -96,14 +112,19 @@ async function submit() {
         <i class="pi pi-box card-header-icon" />
         <span class="card-header-title">插件管理</span>
         <Button class="add" size="small" :icon="editing ? 'pi pi-times' : 'pi pi-plus'"
-                :label="editing ? '取消' : '安装插件'" :disabled="busy" @click="editing = !editing; file = undefined; resetPermissions()" />
+                :label="editing ? '取消' : '安装插件'" :disabled="busy" @click="editing = !editing; selectSource('')" />
       </div>
     </template>
     <template #content>
       <div class="plugins">
         <p>Wasmtime · {{ items.filter(p => p.enabled).length }} / 4 已启用 · 每个插件仅接收所选设备的一种数据</p>
         <form v-if="editing" @submit.prevent="run(submit)">
-          <label class="wide">WASM 组件 · litenvr:plugin@0.1.0 · 最大 8 MiB
+          <div v-if="sources.length > 1" class="wide">
+            <label for="plugin-source">插件来源</label>
+            <Select input-id="plugin-source" :model-value="source" :options="sources" option-label="label"
+                    option-value="value" @update:model-value="selectSource" />
+          </div>
+          <label v-if="!source" class="wide">WASM 组件 · litenvr:plugin@0.1.0 · 最大 8 MiB
             <input required type="file" accept=".wasm" @change="selectFile" />
           </label>
           <label>插件名称<InputText v-model="name" required /></label>

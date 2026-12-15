@@ -30,7 +30,14 @@ export function plugins() {
   return request<Plugin[]>('/plugins/list')
 }
 
-export async function install(binding: Binding, file: File) {
+export function bundledPlugins() {
+  return request<string[]>('/plugins/bundled')
+}
+
+export async function install(binding: Binding, file: File | string) {
+  if (typeof file === 'string') {
+    return request<PluginEvent[]>('/plugins/install', { method: 'POST', body: { ...binding, bundled: file } })
+  }
   const reader = new FileReader()
   const wasm = await new Promise<string>((resolve, reject) => {
     reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')

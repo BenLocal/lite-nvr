@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +27,12 @@ class PackageTest(unittest.TestCase):
         self.write("nvr/Cargo.toml", 'version = "0.1.0"\n')
         self.write("Cargo.lock", 'name = "sherpa-onnx-sys"\nversion = "1.13.3"\n')
         self.write("LICENSE", "license")
+        self.write("Makefile", "plugin-example:\n\t@true\n")
+        self.write("target/plugin-example/signal-level.wasm", "signal")
+        self.write("target/plugin-example/inference.wasm", "inference")
+        self.write("target/plugin-example/private.wasm", "excluded")
+        self.write("fake/bin/wasm-tools", "#!/bin/sh\nexit 0\n")
+        (self.root / "fake/bin/wasm-tools").chmod(0o755)
         self.write("nvr-dashboard/app/package.json", "{}")
         self.write("nvr-dashboard/app/package-lock.json", "{}")
         self.write("nvr-dashboard/app/src/main.ts", "first")
@@ -195,6 +202,15 @@ else:
         before = archive.stat().st_mtime_ns
         self.run_package(archive=True)
         self.assertEqual(before, archive.stat().st_mtime_ns)
+        self.write("plugins/custom.wasm", "custom")
+        self.write("target/plugin-example/inference.wasm", "updated")
+        self.run_package(archive=True)
+        for path in (self.root / "dist").glob("*.tar.gz"):
+            with tarfile.open(path) as package:
+                files = {Path(n).name: package.extractfile(n).read() for n in package.getnames()
+                         if n.endswith(".wasm")}
+                self.assertEqual(files, {"signal-level.wasm": b"signal", "inference.wasm": b"updated", "custom.wasm": b"custom"})
+        before = archive.stat().st_mtime_ns
         self.write("target/cross-deps/rockchip/onnxruntime/LICENSE", "new license")
         self.run_package(archive=True)
         self.assertNotEqual(before, archive.stat().st_mtime_ns)

@@ -6,7 +6,9 @@ LiteNVR 使用 Wasmtime 48 LTS 运行用户编译的 WebAssembly 组件。插件
 
 ## 快速试用
 
-在仓库根目录执行。构建用户组件需要 rustup 的 stable 工具链、WASM 目标和 wasm-tools。仅运行已编译插件的 NVR 主机不需要这些开发工具。
+使用 Linux 安装包时，在「设置 → 插件管理 → 安装插件 → 插件来源」选择随包插件即可，无需编译或上传。详见[随包插件目录](../../plugins/README.md)。
+
+自行编译时，在仓库根目录执行。构建用户组件需要 rustup 的 stable 工具链、WASM 目标和 wasm-tools。仅运行已编译插件的 NVR 主机不需要这些开发工具。
 
 ```sh
 rustup target add wasm32-unknown-unknown --toolchain stable
@@ -21,7 +23,7 @@ make plugin-example
 
 ## 编写自己的组件
 
-从 [Rust 示例](example/src/lib.rs) 开始，将 [WIT 目录](wit/plugin.wit) 和 example 一起复制，保持两者相对位置。实现 `litenvr:plugin/processor@0.1.0`。调用顺序为 configure → 多次 process → flush。每次试跑、启用或重连都会创建独立实例，实例内可保留状态。异常终止时不保证调用 flush。
+从 [Rust 示例](../../plugins/media/src/lib.rs) 开始，将 [WIT 目录](../../plugins/wit/plugin.wit) 和 media 一起复制，保持两者相对位置。实现 `litenvr:plugin/processor@0.1.0`。调用顺序为 configure → 多次 process → flush。每次试跑、启用或重连都会创建独立实例，实例内可保留状态。异常终止时不保证调用 flush。
 
 | 数据 | 约定 |
 | --- | --- |
@@ -47,7 +49,7 @@ make plugin-example
 `make e2e-plugin` 构建示例和 NVR，用临时数据库和本地 FFmpeg 循环流验证无效组件拒绝、浏览器安装、启停、音视频事件、重启恢复与共享文件删除。需安装 FFmpeg、前端依赖、Playwright Chromium，并释放 NVR 默认端口。也可设置 PLAYWRIGHT_EXECUTABLE_PATH 使用已有 Chrome。仅执行示例时可在装有 wasmtime 51.0.0 Python 包的虚拟环境下运行以下命令。
 
 ```sh
-python3 docs/wasm-plugins/example/smoke.py target/plugin-example/signal-level.wasm
+python3 plugins/media/smoke.py target/plugin-example/signal-level.wasm
 ```
 
 ## 运行时选择
@@ -60,4 +62,4 @@ python3 docs/wasm-plugins/example/smoke.py target/plugin-example/signal-level.wa
 | [Wasmi](https://github.com/wasmi-labs/wasmi) | Rust 解释器，支持执行计量。适合低频规则、小型文本处理。像素密集计算需要先测吞吐。 |
 | [Extism](https://extism.org/docs/concepts/pdk/) | 多语言插件框架，可作为自建 SDK 的替代方案。适合以字节输入输出为主的插件，需约定媒体数据格式并采用其 PDK。 |
 
-macOS ARM64 兼容性对照中，WasmEdge 0.18.1 可以执行 [Core Wasm 算例](example/rms.wat)。启用实验性组件模型后，早期音频 WIT 组件在校验阶段报 0x126e。此结果只适用于该版本和该组件，不能推断板端性能。
+macOS ARM64 兼容性对照中，WasmEdge 0.18.1 可以执行 [Core Wasm 算例](../../plugins/media/rms.wat)。启用实验性组件模型后，早期音频 WIT 组件在校验阶段报 0x126e。此结果只适用于该版本和该组件，不能推断板端性能。

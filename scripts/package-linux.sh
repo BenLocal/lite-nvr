@@ -16,6 +16,17 @@ if [[ -n "${APT_MIRROR:-}" ]]; then
     esac
 fi
 docker info >/dev/null
+make plugin-example
+plugins=(target/plugin-example/signal-level.wasm target/plugin-example/inference.wasm)
+for component in plugins/*.wasm; do
+    [[ -f "$component" && ! -L "$component" ]] || continue
+    case "${component##*/}" in
+        signal-level.wasm|inference.wasm) echo "Reserved plugin name: $component" >&2; exit 1 ;;
+    esac
+    wasm-tools validate "$component"
+    wasm-tools component targets -w plugin plugins/wit "$component"
+    plugins+=("$component")
+done
 case "$(uname -m)" in
     arm64|aarch64) build_arch=arm64; build_toolchain=aarch64-unknown-linux-gnu ;;
     x86_64|amd64) build_arch=amd64; build_toolchain=x86_64-unknown-linux-gnu ;;
@@ -155,7 +166,7 @@ for arch in "${architectures[@]}"; do
     if [[ "${PACKAGE_ARCHIVE:-0}" == 1 ]]; then
         signature=$( {
             printf '%s\n' "$image_id"
-            python3 scripts/package-cache.py "$binary" "$deps" LICENSE \
+            python3 scripts/package-cache.py "$binary" "$deps" "${plugins[@]}" LICENSE \
                 scripts/package-linux.sh scripts/package-cache.py packaging \
                 scripts/bundle-linux-runtime.sh scripts/download-package-extras.py
             if [[ "${PACKAGE_OFFLINE:-0}" == 1 ]]; then
@@ -179,6 +190,7 @@ for arch in "${architectures[@]}"; do
     # Synchronize contents, retaining unchanged files and removing obsolete SDK files.
     mkdir -p "$staging/bin" "$staging/lib"
     python3 scripts/package-cache.py copy "$binary" "$staging/bin/nvr"
+    python3 scripts/package-cache.py sync-files "$staging/plugins" "${plugins[@]}"
     python3 scripts/package-cache.py sync "$deps/ffmpeg" "$staging/ffmpeg"
     python3 scripts/package-cache.py sync-files "$staging/lib" \
         "$deps/zlm/lib/"*.so* "$deps/onnxruntime/lib/"*.so* "$runtime/"*.so*
@@ -198,6 +210,8 @@ for arch in "${architectures[@]}"; do
 Run ./start.sh on GNU Linux with a glibc at least as new as the build image's
 (check what the binary needs: strings bin/nvr | grep -o 'GLIBC_2\.[0-9]*' | sort -V | tail -1).
 Dashboard: http://localhost:18080/nvr/
+Select a bundled component from plugins/ in Settings > Plugin management.
+Bind it to a device and enable it explicitly. Inference requires separate models.
 FFmpeg, ZLMediaKit and ONNX Runtime CPU libraries are included.
 ASR/detection model files are configured separately and are not included.
 TTS/LLM models and yt-dlp are not included.
@@ -228,7 +242,7 @@ README
     echo "Package directory updated: $staging"
     if [[ "${PACKAGE_ARCHIVE:-0}" == 1 ]]; then
         if [[ ! -f "$archive" || ! -f "$stamp" || "$(cat "$stamp")" != "$signature" ]]; then
-            entries=(bin/nvr lib ffmpeg start.sh README.txt ONNXRUNTIME-LICENSE)
+            entries=(bin/nvr plugins lib ffmpeg start.sh README.txt ONNXRUNTIME-LICENSE)
             for entry in LICENSE licenses DEPENDENCIES.json share/alsa; do
                 if [[ -e "$staging/$entry" ]]; then entries+=("$entry"); fi
             done

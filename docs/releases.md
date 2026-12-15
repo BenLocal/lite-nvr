@@ -14,6 +14,8 @@ Sherpa's native libraries are linked into the executable. Rockchip archives also
 include MPP/RGA, RKNN and RKLLM user-space libraries. Pinned Rockchip runtime
 downloads are checked against SHA-256 values and recorded in `DEPENDENCIES.json`.
 
+The [plugins directory](../plugins/README.md) includes signal-level.wasm and inference.wasm. Administrators select a component, bind it to a device and enable it in Settings. Upgrades preserve existing bindings.
+
 Model files, model resources, yt-dlp and development tools are excluded.
 Model-dependent features remain disabled until models are configured.
 
@@ -45,6 +47,8 @@ All launchers also accept `start`, `stop`, `restart` and `status`. See
 ## Build locally
 
 ```bash
+rustup target add wasm32-unknown-unknown --toolchain stable
+cargo install wasm-tools --locked --version 1.245.1
 make package PACKAGE_ARCHS="amd64 arm64 rockchip" PACKAGE_ARCHIVE=1 PACKAGE_OFFLINE=1
 ```
 

@@ -37,6 +37,10 @@ jobs:
           version=$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' nvr/Cargo.toml)
           test "$RELEASE_TAG" = "v$version"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install WebAssembly component tools
+        run: cargo install wasm-tools --locked --version 1.245.1
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
