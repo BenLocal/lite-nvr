@@ -132,7 +132,7 @@ onMounted(() => load([]))
             <span>恢复录像索引 {{ data.last_run.recovered }} 条</span>
             <span :class="{ notice: data.last_run.errors }">失败 {{ data.last_run.errors }} 个</span>
           </div>
-          <p v-if="data.cleanup" class="notice"><i class="pi pi-info-circle" /> 启动时检查遗留直播缓存。启动时和每小时恢复录像索引并永久删除无关文件，每小时检查跳过直播目录。</p>
+          <p v-if="data.cleanup" class="notice"><i class="pi pi-info-circle" /> 启动时检查遗留直播缓存，1 小时后复查一次。录像索引恢复和无关文件清理每小时执行。</p>
         </section>
       </div>
     </template>

@@ -41,7 +41,7 @@ fn cleanup_keeps_media_database_and_external_files() {
         Path::new(""),
         &mut report,
         &mut media::Candidates::default(),
-        true,
+        Pass::Startup,
         &CancellationToken::new(),
     )
     .unwrap();
@@ -64,21 +64,83 @@ fn hourly_cleanup_leaves_the_live_tree_to_zlm() {
     std::fs::write(&live, "live").unwrap();
     std::fs::write(&archive, "archive").unwrap();
     let fd = open_root(&root).unwrap();
-    for startup in [false, true] {
+    for pass in [Pass::Hourly, Pass::Startup] {
         let mut report = Report::default();
         sweep(
             &fd,
             Path::new(""),
             &mut report,
             &mut media::Candidates::default(),
-            startup,
+            pass,
             &CancellationToken::new(),
         )
         .unwrap();
         assert_eq!(report.removed, 1);
         assert_eq!(report.errors, 0);
-        assert_eq!(live.exists(), !startup);
+        assert_eq!(live.exists(), pass == Pass::Hourly);
         assert!(!archive.exists());
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn first_hourly_pass_rechecks_recent_hls_once() {
+    use std::{fs::File, time::SystemTime};
+
+    let root = std::env::temp_dir().join(format!("storage-{}", uuid::Uuid::new_v4()));
+    let relative = "camera/2026-12-14/14/01-02_1.ts";
+    let archive = root.join("records").join(relative);
+    let live = root.join("www/device").join(relative);
+    std::fs::create_dir_all(root.join("record-merges")).unwrap();
+    for path in [&archive, &live] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"segment").unwrap();
+    }
+    let fd = open_root(&root).unwrap();
+    let db = turso::Builder::new_local(":memory:").build().await.unwrap();
+    let conn = db.connect().unwrap();
+    let stop = CancellationToken::new();
+    let run = |pass| {
+        let mut report = Report::default();
+        let mut candidates = media::Candidates::new(&root, [archive.clone()].into());
+        sweep(
+            &fd,
+            Path::new(""),
+            &mut report,
+            &mut candidates,
+            pass,
+            &stop,
+        )
+        .unwrap();
+        candidates
+            .reconcile(&fd, &conn, &mut report, &stop)
+            .unwrap();
+        assert_eq!(report.errors, 0);
+        report.removed
+    };
+    let age = || {
+        File::options()
+            .write(true)
+            .open(&live)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3601))
+            .unwrap();
+    };
+    let startup = Pass::Startup;
+    assert_eq!(run(startup), 0);
+    assert!(live.exists());
+    let other = root.join("www/device/camera/other.txt");
+    std::fs::write(&other, "untouched").unwrap();
+    age();
+    let first = startup.next();
+    assert_eq!(run(first), 1);
+    assert!(!live.exists());
+    assert!(other.exists());
+    assert!(archive.exists());
+
+    std::fs::write(&live, b"segment").unwrap();
+    age();
+    assert_eq!(run(first.next()), 0);
+    assert!(live.exists());
     std::fs::remove_dir_all(root).unwrap();
 }

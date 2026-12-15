@@ -219,12 +219,28 @@ fn list(path: &Path) -> Result<Listing> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Startup,
+    HlsRecheck,
+    Hourly,
+}
+
+impl Pass {
+    fn next(self) -> Self {
+        match self {
+            Self::Startup => Self::HlsRecheck,
+            Self::HlsRecheck | Self::Hourly => Self::Hourly,
+        }
+    }
+}
+
 fn sweep(
     fd: &OwnedFd,
     path: &Path,
     report: &mut Report,
     media: &mut media::Candidates,
-    startup: bool,
+    pass: Pass,
     stop: &CancellationToken,
 ) -> Result<()> {
     ensure!(
@@ -235,25 +251,26 @@ fn sweep(
         ensure!(!stop.is_cancelled(), "storage cleanup cancelled");
         let relative = path.join(name);
         let result = match kind {
-            // ZLM owns the live window. Only look for leftovers on startup.
-            FileType::Directory if !startup && relative == Path::new("www") => Ok(()),
+            // Revisit pre-restart segments once their one-hour grace period has elapsed.
+            FileType::Directory if pass == Pass::Hourly && relative == Path::new("www") => Ok(()),
             FileType::Directory => {
-                child(fd, name).and_then(|dir| sweep(&dir, &relative, report, media, startup, stop))
+                child(fd, name).and_then(|dir| sweep(&dir, &relative, report, media, pass, stop))
             }
-            FileType::RegularFile if !managed(&relative) => {
-                match fs::unlinkat(fd, name, AtFlags::empty()) {
-                    Ok(()) => {
-                        report.removed += 1;
-                        Ok(())
-                    }
-                    Err(rustix::io::Errno::NOENT) => Ok(()),
-                    Err(e) => Err(e.into()),
-                }
-            }
-            FileType::RegularFile => {
+            FileType::RegularFile
+                if managed(&relative)
+                    || (pass == Pass::HlsRecheck && relative.starts_with("www")) =>
+            {
                 media.consider(&relative, modified);
                 Ok(())
             }
+            FileType::RegularFile => match fs::unlinkat(fd, name, AtFlags::empty()) {
+                Ok(()) => {
+                    report.removed += 1;
+                    Ok(())
+                }
+                Err(rustix::io::Errno::NOENT) => Ok(()),
+                Err(e) => Err(e.into()),
+            },
             _ => Ok(()),
         };
         if let Err(e) = result {
@@ -268,7 +285,7 @@ pub async fn worker(stop: CancellationToken) {
     let Some(root) = crate::config::config().data_dir().filter(|_| enabled()) else {
         return;
     };
-    let mut startup = true;
+    let mut pass = Pass::Startup;
     loop {
         if stop.is_cancelled() {
             return;
@@ -281,20 +298,13 @@ pub async fn worker(stop: CancellationToken) {
             let indexed = tokio::runtime::Handle::current()
                 .block_on(nvr_db::record_segment::indexed_paths(&conn))?;
             let mut media = media::Candidates::new(root, indexed);
-            sweep(
-                &fd,
-                Path::new(""),
-                &mut report,
-                &mut media,
-                startup,
-                &cancel,
-            )?;
+            sweep(&fd, Path::new(""), &mut report, &mut media, pass, &cancel)?;
             media.reconcile(&fd, &conn, &mut report, &cancel)?;
             report.finished_at = chrono::Utc::now().timestamp();
             Ok(report)
         })
         .await;
-        startup = false;
+        pass = pass.next();
         match result {
             Ok(Ok(report)) => {
                 log::info!(
