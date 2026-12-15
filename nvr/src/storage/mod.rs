@@ -1,6 +1,9 @@
 //! Browse and clean a dedicated NVR root. All child operations are relative
 //! to an open directory so a replaced symlink cannot redirect the walk.
+mod maintenance;
 mod media;
+mod usage;
+pub(crate) use usage::disk_space;
 
 use anyhow::{Result, ensure};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
@@ -17,6 +20,7 @@ pub struct Listing {
     root: Option<PathBuf>,
     host_root: Option<PathBuf>,
     cleanup: bool,
+    usage: Option<usage::Usage>,
     last_run: Option<Report>,
     entries: Vec<Entry>,
 }
@@ -26,6 +30,8 @@ struct Report {
     finished_at: i64,
     removed: usize,
     recovered: usize,
+    directories: usize,
+    stale_indexes: usize,
     errors: usize,
 }
 static LAST: Mutex<Option<Report>> = Mutex::new(None);
@@ -179,8 +185,12 @@ pub async fn listing(path: String) -> Result<Listing> {
 fn list(path: &Path) -> Result<Listing> {
     let root = crate::config::config().data_dir().map(Path::to_owned);
     let mut entries = Vec::new();
+    let mut usage = None;
     if let Some(dir) = &root {
         let mut fd = open_root(dir)?;
+        if path.as_os_str().is_empty() {
+            usage = Some(usage::Usage::measure(dir, &fd)?);
+        }
         for part in path.components() {
             let Component::Normal(name) = part else {
                 anyhow::bail!("目录无效")
@@ -214,6 +224,7 @@ fn list(path: &Path) -> Result<Listing> {
         root,
         host_root: std::env::var_os("NVR_HOST_DATA_DIR").map(PathBuf::from),
         cleanup: enabled(),
+        usage,
         last_run: *LAST.lock().unwrap(),
         entries,
     })
@@ -253,9 +264,29 @@ fn sweep(
         let result = match kind {
             // Revisit pre-restart segments once their one-hour grace period has elapsed.
             FileType::Directory if pass == Pass::Hourly && relative == Path::new("www") => Ok(()),
-            FileType::Directory => {
-                child(fd, name).and_then(|dir| sweep(&dir, &relative, report, media, pass, stop))
+            FileType::Directory
+                if path == Path::new("record-merges")
+                    && name
+                        .to_str()
+                        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) =>
+            {
+                Ok(())
             }
+            FileType::Directory => child(fd, name).and_then(|dir| {
+                sweep(&dir, &relative, report, media, pass, stop)?;
+                let reserved = matches!(
+                    relative.to_str(),
+                    Some("records" | "www" | "www/device" | "record-merges")
+                ) || path == Path::new("records")
+                    || path == Path::new("www/device");
+                if media.policy.remove_empty_dirs
+                    && !reserved
+                    && modified <= chrono::Utc::now().timestamp() - 3600
+                {
+                    maintenance::remove_empty(fd, name, report)?;
+                }
+                Ok(())
+            }),
             FileType::RegularFile
                 if managed(&relative)
                     || (pass == Pass::HlsRecheck && relative.starts_with("www")) =>
@@ -298,7 +329,31 @@ pub async fn worker(stop: CancellationToken) {
             let indexed = tokio::runtime::Handle::current()
                 .block_on(nvr_db::record_segment::indexed_paths(&conn))?;
             let mut media = media::Candidates::new(root, indexed);
+            let runtime = tokio::runtime::Handle::current();
+            media.policy = runtime.block_on(crate::cleanup::load_config())?;
             sweep(&fd, Path::new(""), &mut report, &mut media, pass, &cancel)?;
+            if report.errors == 0 {
+                match runtime.block_on(maintenance::missing_indexes(
+                    root,
+                    &fd,
+                    &conn,
+                    &media.unseen,
+                    media.policy.missing_index_hours,
+                    chrono::Utc::now().timestamp(),
+                )) {
+                    Ok(count) => report.stale_indexes = count,
+                    Err(error) => {
+                        report.errors += 1;
+                        log::warn!("missing recording indexes: {error:#}");
+                    }
+                }
+            }
+            if let Err(error) =
+                maintenance::clean_merges(&fd, &conn, &media.policy, &mut report, &cancel)
+            {
+                report.errors += 1;
+                log::warn!("merge directory cleanup: {error:#}");
+            }
             media.reconcile(&fd, &conn, &mut report, &cancel)?;
             report.finished_at = chrono::Utc::now().timestamp();
             Ok(report)
@@ -308,9 +363,11 @@ pub async fn worker(stop: CancellationToken) {
         match result {
             Ok(Ok(report)) => {
                 log::info!(
-                    "storage cleanup: removed {}, recovered {}, errors {}",
+                    "storage cleanup: removed {}, recovered {}, directories {}, stale indexes {}, errors {}",
                     report.removed,
                     report.recovered,
+                    report.directories,
+                    report.stale_indexes,
                     report.errors
                 );
                 *LAST.lock().unwrap() = Some(report);
@@ -322,9 +379,8 @@ pub async fn worker(stop: CancellationToken) {
                 log::warn!("storage cleanup: {other:?}");
                 *LAST.lock().unwrap() = Some(Report {
                     finished_at: chrono::Utc::now().timestamp(),
-                    recovered: 0,
-                    removed: 0,
                     errors: 1,
+                    ..Report::default()
                 });
             }
         }
@@ -333,6 +389,44 @@ pub async fn worker(stop: CancellationToken) {
             _=tokio::time::sleep(Duration::from_secs(3600))=>{}
         }
     }
+}
+
+// Automatic retention must not follow relocated database paths or directory symlinks.
+pub(crate) fn archive_bytes(root: &Path, path: &Path, remove: bool) -> Result<Option<u64>> {
+    let relative = path.strip_prefix(root)?;
+    ensure!(
+        relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_))),
+        "invalid archive path"
+    );
+    let mut dir = fs::open(root, flags(), Mode::empty())?;
+    let Some(name) = relative.file_name() else {
+        anyhow::bail!("missing archive name")
+    };
+    for part in relative.parent().unwrap_or(Path::new("")) {
+        match child(&dir, part) {
+            Ok(fd) => dir = fd,
+            Err(e) if e.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let stat = match fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+            && stat.st_dev == fs::fstat(&dir)?.st_dev,
+        "not a local archive"
+    );
+    if remove {
+        fs::unlinkat(&dir, name, AtFlags::empty())?;
+    }
+    Ok(Some(stat.st_size.max(0) as u64))
 }
 
 #[cfg(test)]

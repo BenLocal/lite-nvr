@@ -102,7 +102,8 @@ async fn first_hourly_pass_rechecks_recent_hls_once() {
     let stop = CancellationToken::new();
     let run = |pass| {
         let mut report = Report::default();
-        let mut candidates = media::Candidates::new(&root, [archive.clone()].into());
+        let mut candidates =
+            media::Candidates::new(&root, [(archive.clone(), "archived".into())].into());
         sweep(
             &fd,
             Path::new(""),

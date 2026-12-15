@@ -318,7 +318,7 @@ async fn delete_record_files(
     records: &[nvr_db::record_segment::RecordSegment],
     conn: &turso::Connection,
 ) -> anyhow::Result<usize> {
-    let result = crate::cleanup::remove_checked(records, conn, None, true).await?;
+    let result = crate::cleanup::remove_checked(records, conn, None, None).await?;
     if result.failed > 0 {
         anyhow::bail!(
             "Failed to delete {} recording file(s); {} deleted",

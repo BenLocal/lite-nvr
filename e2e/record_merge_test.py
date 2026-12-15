@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.error import HTTPError
@@ -35,7 +36,7 @@ class RecordingMergeTest(unittest.TestCase):
 
     @contextmanager
     def server(self, *, unified=False, cleanup=False):
-        log = self.work / "nvr.log"
+        log = (self.work.parent if unified else self.work) / "nvr.log"
         env = dict(os.environ, NVR_GB_ENABLE="0", PATH=f"{self.work}:{os.environ['PATH']}",
                    NVR_MERGE_DIR=str(self.work / "exports"), NVR_MERGE_TTL_HOURS="1")
         env.pop("NVR_DATA_DIR", None)
@@ -105,6 +106,124 @@ class RecordingMergeTest(unittest.TestCase):
                 return task
             time.sleep(0.05)
         self.fail(f"expected {status}, got {task}")
+
+    def wait_cleanup(self):
+        for _ in range(100):
+            report = self.api("/system/storage")["last_run"]
+            if report:
+                return report
+            time.sleep(0.05)
+        self.fail("storage cleanup did not finish")
+
+    @staticmethod
+    def add_merge(db, task_id, status, expires):
+        task = dict(id=task_id, device_id="test", device_name="test", segment_ids=[],
+                    file_name="clip.mp4", file_size=8, duration=2, progress=100, status=status,
+                    created_at=1, expires_at=expires)
+        if status == "waiting":
+            task["time_range"] = dict(start=expires, end=expires+60)
+        db.execute("INSERT INTO record_merge_tasks(id,status,expires_at,snapshot) VALUES(?,?,?,?)",
+                   (task_id, status, expires, json.dumps(task)))
+
+    def test_storage_maintenance_and_usage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder) / "data"
+            self.work.mkdir(exist_ok=True)
+            with self.server(unified=True):
+                policy = self.api("/system/cleanup")
+                self.assertEqual(policy["min_free_gb"], 10)
+                policy.update(orphan_merge_hours=12, missing_index_hours=12)
+                self.api("/system/cleanup", policy)
+            now = int(time.time())
+            old = now - 13 * 3600
+            merge = self.work / "record-merges"
+            complete, waiting, orphan, recent = [str(uuid.uuid4()) for _ in range(4)]
+            for task_id in (complete, waiting, orphan, recent):
+                path = merge / task_id
+                path.mkdir()
+                for name in ["recording.mp4", "partial.mp4"]:
+                    (path / name).write_bytes(b"clip")
+                    if task_id != recent:
+                        os.utime(path / name, (old, old))
+                os.utime(path, (old, old))
+            empty = self.work / "records/test/old/hour"
+            empty.mkdir(parents=True)
+            for path in (empty, empty.parent, empty.parent.parent):
+                os.utime(path, (old, old))
+            missing = self.work / "records/test/missing.ts"
+            restored = missing.with_name("back.ts")
+            with closing(sqlite3.connect(self.db_path)) as db:
+                self.add_merge(db, complete, "completed", now + 86400)
+                self.add_merge(db, waiting, "waiting", now + 86400)
+                for path in [missing, restored]:
+                    stamp = "2026-01-01T00:00:00Z"
+                    db.execute("INSERT INTO record_segments(id,file_path,create_time,update_time) VALUES (?,?,?,?)",
+                               (path.name, str(path), stamp, stamp))
+                db.commit()
+            with self.server(unified=True, cleanup=True):
+                report = self.wait_cleanup()
+                self.assertEqual(report["errors"], 0)
+                self.assertEqual(report["stale_indexes"], 0)
+                self.assertFalse(empty.parent.exists())
+                self.assertTrue(empty.parent.parent.exists())
+                self.assertFalse((merge / orphan).exists())
+                self.assertTrue((merge / complete / "recording.mp4").exists())
+                self.assertFalse((merge / complete / "partial.mp4").exists())
+                self.assertTrue((merge / waiting / "partial.mp4").exists())
+                self.assertTrue((merge / recent / "partial.mp4").exists())
+                restored.write_bytes(b"video")
+                (self.work / "www/stream.ts").write_bytes(b"hls")
+                (self.work / "extra.txt").write_bytes(b"other")
+                usage = self.api("/system/storage")["usage"]
+                self.assertEqual([usage[key] for key in ("records","merges","live","other","total")],
+                                 [5,20,3,5,33])
+                self.assertGreater(usage["disk"]["available"], 0)
+            with closing(sqlite3.connect(self.db_path)) as db:
+                pending = json.loads(db.execute("SELECT value FROM kvs WHERE key='record_missing_since'").fetchone()[0])
+                self.assertEqual(set(pending), {missing.name, restored.name})
+                db.execute("UPDATE kvs SET value=? WHERE key='record_missing_since'",
+                           (json.dumps({key: old for key in pending}),))
+                db.commit()
+            with self.server(unified=True, cleanup=True):
+                report = self.wait_cleanup()
+                self.assertEqual(report["stale_indexes"], 1, (self.work.parent / "nvr.log").read_text()[-1600:])
+                self.assertEqual(report["errors"], 0)
+            with closing(sqlite3.connect(self.db_path)) as db:
+                self.assertEqual(db.execute("SELECT id FROM record_segments").fetchall(), [(restored.name,)])
+
+    def test_expiry_continues_after_bad_task(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder) / "data"
+            self.work.mkdir(exist_ok=True)
+            with self.server(unified=True):
+                pass
+            bad, good = [str(uuid.uuid4()) for _ in range(2)]
+            merge = self.work / "record-merges"
+            (merge / bad).write_bytes(b"not a directory")
+            (merge / good).mkdir()
+            with closing(sqlite3.connect(self.db_path)) as db:
+                db.execute("INSERT INTO record_merge_tasks VALUES ('broken','completed',0,'{')")
+                self.add_merge(db, bad, "completed", 1)
+                self.add_merge(db, good, "completed", 2)
+                db.commit()
+            with self.server(unified=True):
+                for _ in range(60):
+                    if not (merge / good).exists():
+                        break
+                    time.sleep(0.05)
+                self.assertFalse((merge / good).exists())
+            with closing(sqlite3.connect(self.db_path)) as db:
+                db.execute("DELETE FROM record_merge_tasks WHERE id='broken'")
+                db.commit()
+                self.assertEqual(dict(db.execute("SELECT id,status FROM record_merge_tasks")),
+                                 {bad: "completed", good: "expired"})
+            (merge / bad).unlink()
+            with self.server(unified=True):
+                for _ in range(50):
+                    if all(task["status"] == "expired" for task in self.api(TASKS)):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual([t["status"] for t in self.api(TASKS)], ["expired", "expired"])
 
     def test_storage_reconciles_recordings_and_hls(self):
         with tempfile.TemporaryDirectory() as folder:

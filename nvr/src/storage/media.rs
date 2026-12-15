@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use nvr_db::record_segment;
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{File, Metadata},
     io::Read,
     os::fd::{AsRawFd, OwnedFd},
@@ -18,21 +18,29 @@ const GRACE: i64 = 3600;
 #[derive(Default)]
 pub(super) struct Candidates {
     indexed: HashSet<PathBuf>,
+    pub(super) unseen: HashMap<PathBuf, String>,
+    pub(super) policy: crate::cleanup::CleanupConfig,
     archives: Vec<PathBuf>,
     cache: Vec<PathBuf>,
     root: PathBuf,
 }
 
 impl Candidates {
-    pub fn new(root: &Path, indexed: HashSet<PathBuf>) -> Self {
+    pub fn new(root: &Path, unseen: HashMap<PathBuf, String>) -> Self {
         Self {
             root: root.to_owned(),
-            indexed,
+            unseen,
             ..Default::default()
         }
     }
 
     pub fn consider(&mut self, path: &Path, modified: i64) {
+        if path.starts_with("records")
+            && let Some((absolute, _)) = self.unseen.remove_entry(&self.root.join(path))
+        {
+            self.indexed.insert(absolute);
+            return;
+        }
         if path.extension().is_none_or(|ext| ext != "ts")
             || modified > chrono::Utc::now().timestamp() - GRACE
         {
@@ -42,10 +50,7 @@ impl Candidates {
             if relative.components().count() == 4 {
                 self.cache.push(relative.to_owned());
             }
-        } else if path.starts_with("records")
-            && path.components().count() == 5
-            && !self.indexed.contains(&self.root.join(path))
-        {
+        } else if path.starts_with("records") && path.components().count() == 5 {
             self.archives.push(path.to_owned());
         }
     }

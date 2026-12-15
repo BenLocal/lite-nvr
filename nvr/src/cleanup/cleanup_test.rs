@@ -25,7 +25,9 @@ async fn failed_file_removal_preserves_database_record() {
     .await
     .unwrap();
     let segment = record_segment::get("failed", &conn).await.unwrap().unwrap();
-    let result = remove_segments(&[segment], &conn, None).await.unwrap();
+    let result = remove_checked(&[segment], &conn, None, Some(&dir))
+        .await
+        .unwrap();
     assert_eq!(result.removed, 0);
     assert_eq!(result.freed, 0);
     assert_eq!(result.failed, 1);
@@ -71,7 +73,9 @@ async fn size_cleanup_skips_failed_files_and_counts_only_successes() {
     let ids = vec!["failed".into(), "first".into(), "second".into()];
     let mut records = record_segment::list_by_ids(&ids, &conn).await.unwrap();
     records.sort_by_key(|r| ids.iter().position(|id| id == &r.id).unwrap());
-    let result = remove_segments(&records, &conn, Some(15)).await.unwrap();
+    let result = remove_checked(&records, &conn, Some(15), Some(&dir))
+        .await
+        .unwrap();
     assert_eq!((result.removed, result.freed, result.failed), (2, 30, 1));
     assert!(
         record_segment::get("failed", &conn)
@@ -85,7 +89,7 @@ async fn size_cleanup_skips_failed_files_and_counts_only_successes() {
 }
 
 #[tokio::test]
-async fn already_missing_file_can_remove_its_stale_record() {
+async fn only_manual_deletion_immediately_removes_a_missing_row() {
     let db = turso::Builder::new_local(":memory:").build().await.unwrap();
     let conn = db.connect().unwrap();
     conn.execute_batch(include_str!(
@@ -102,7 +106,12 @@ async fn already_missing_file_can_remove_its_stale_record() {
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute("INSERT INTO record_segments (id,file_path,create_time,update_time) VALUES ('missing',?1,?2,?2)",(path.to_string_lossy().as_ref(),now.as_str())).await.unwrap();
     let records = record_segment::list(&conn).await.unwrap();
-    let result = remove_segments(&records, &conn, None).await.unwrap();
+    let result = remove_checked(&records, &conn, None, path.parent())
+        .await
+        .unwrap();
+    assert_eq!((result.removed, result.freed, result.failed), (0, 0, 0));
+    assert_eq!(record_segment::count(&conn).await.unwrap(), 1);
+    let result = remove_checked(&records, &conn, None, None).await.unwrap();
     assert_eq!((result.removed, result.failed), (1, 0));
     assert_eq!(record_segment::count(&conn).await.unwrap(), 0);
 }
@@ -158,10 +167,10 @@ async fn retention_skips_merge_sources_until_all_tasks_finish() {
     task.status = Status::Running;
     tasks::save(&conn, &task).await.unwrap();
     let records = record_segment::list(&conn).await.unwrap();
-    assert!(remove_checked(&records, &conn, None, true).await.is_err());
+    assert!(remove_checked(&records, &conn, None, None).await.is_err());
     assert!(dir.join("other").exists());
     assert_eq!(
-        remove_segments(&records, &conn, None)
+        remove_checked(&records, &conn, None, Some(&dir))
             .await
             .unwrap()
             .removed,
@@ -172,7 +181,7 @@ async fn retention_skips_merge_sources_until_all_tasks_finish() {
     task.status = Status::Completed;
     tasks::save(&conn, &task).await.unwrap();
     assert_eq!(
-        remove_segments(&remaining, &conn, None)
+        remove_checked(&remaining, &conn, None, Some(&dir))
             .await
             .unwrap()
             .removed,
@@ -183,11 +192,71 @@ async fn retention_skips_merge_sources_until_all_tasks_finish() {
     task.status = Status::Cancelled;
     tasks::save(&conn, &task).await.unwrap();
     assert_eq!(
-        remove_segments(&remaining, &conn, None)
+        remove_checked(&remaining, &conn, None, Some(&dir))
             .await
             .unwrap()
             .removed,
         1
     );
     tokio::fs::remove_dir(dir).await.unwrap();
+}
+
+#[test]
+fn old_settings_gain_reserve_and_grace_defaults() {
+    let cfg: CleanupConfig =
+        serde_json::from_str(r#"{"enabled":true,"max_age_days":7,"max_total_gb":40}"#).unwrap();
+    assert_eq!(
+        (
+            cfg.min_free_gb,
+            cfg.missing_index_hours,
+            cfg.orphan_merge_hours
+        ),
+        (10, 24, 24)
+    );
+    assert!(cfg.remove_empty_dirs);
+    assert_eq!(space_deficit(10, 6, 100).unwrap(), 4);
+    assert_eq!(space_deficit(0, 0, 100).unwrap(), 0);
+    assert_eq!(space_deficit(10, 11, 100).unwrap(), 0);
+    assert!(space_deficit(10, 1, 10).is_err());
+}
+
+#[tokio::test]
+async fn pressure_only_deletes_enough_eligible_archives() {
+    let db = turso::Builder::new_local(":memory:").build().await.unwrap();
+    let conn = db.connect().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+    ))
+    .await
+    .unwrap();
+    conn.execute_batch(include_str!(
+        "../../../nvr-db/migrations/20260317_record_segment.sql"
+    ))
+    .await
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("nvr-space-{}", uuid::Uuid::new_v4()));
+    let root = dir.join("records");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(dir.join("outside.ts"), [0; 10]).unwrap();
+    std::os::unix::fs::symlink(&dir, root.join("link")).unwrap();
+    let stamp = chrono::Utc::now().to_rfc3339();
+    for (index, id) in ["missing.ts", "link/outside.ts", "old.ts", "new.ts"]
+        .iter()
+        .enumerate()
+    {
+        let path = root.join(id);
+        if index >= 2 {
+            std::fs::write(&path, [0; 10]).unwrap();
+        }
+        conn.execute("INSERT INTO record_segments (id,file_path,start_time,file_size,create_time,update_time) VALUES (?1,?2,?3,100,?4,?4)",(*id,path.to_string_lossy().as_ref(),index as i64,stamp.as_str())).await.unwrap();
+    }
+    let mut records = record_segment::list(&conn).await.unwrap();
+    records.reverse();
+    let result = prune_for_space(records, &root, &conn, 15, 8).await.unwrap();
+    assert_eq!((result.removed, result.freed), (1, 10));
+    assert!(!root.join("old.ts").exists());
+    assert!(root.join("new.ts").exists());
+    assert!(dir.join("outside.ts").exists());
+    assert_eq!(record_segment::count(&conn).await.unwrap(), 3);
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -241,11 +241,24 @@ pub async fn download(id: &str) -> Result<(fs::File, String)> {
 async fn expire() -> Result<()> {
     let _guard = GATE.lock().await;
     let conn = app_db_conn()?;
-    for mut task in db::due(&conn, now()).await? {
-        clear(&task).await?;
-        task.status = Status::Expired;
-        task.download_url = None;
-        db::save(&conn, &task).await?;
+    for item in db::due(&conn, now()).await? {
+        let mut task = match item {
+            Ok(task) => task,
+            Err(error) => {
+                log::warn!("merge expiry: {error:#}");
+                continue;
+            }
+        };
+        let result = async {
+            clear(&task).await?;
+            task.status = Status::Expired;
+            task.download_url = None;
+            db::save(&conn, &task).await
+        }
+        .await;
+        if let Err(error) = result {
+            log::warn!("merge expiry {}: {error:#}", task.id);
+        }
     }
     Ok(())
 }

@@ -120,8 +120,42 @@ pub async fn next(conn: &Connection, now: i64, cutoff: i64) -> anyhow::Result<Op
     .pop())
 }
 
-pub async fn due(conn: &Connection, now: i64) -> anyhow::Result<Vec<Task>> {
-    query(conn, "WHERE status='completed' AND expires_at<=?1", [now]).await
+/// A corrupt snapshot must not prevent expiry of other completed tasks.
+pub async fn due(conn: &Connection, now: i64) -> anyhow::Result<Vec<anyhow::Result<Task>>> {
+    let mut rows = conn.query(
+        "SELECT id,snapshot FROM record_merge_tasks WHERE status='completed' AND expires_at<=?1 ORDER BY expires_at", [now]
+    ).await?;
+    let mut tasks = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let id = row.get::<String>(0)?;
+        let decoded = (|| {
+            let task: Task = serde_json::from_str(&row.get::<String>(1)?)?;
+            anyhow::ensure!(
+                task.id == id
+                    && task.status == Status::Completed
+                    && task.expires_at.is_some_and(|end| end <= now),
+                "inconsistent expiry state"
+            );
+            Ok(task)
+        })();
+        tasks.push(decoded.map_err(|e: anyhow::Error| e.context(format!("merge task {id}"))));
+    }
+    Ok(tasks)
+}
+
+/// Directory cleanup only needs lifecycle state, not potentially large source lists.
+pub async fn statuses(
+    conn: &Connection,
+) -> anyhow::Result<std::collections::HashMap<String, Status>> {
+    let mut rows = conn
+        .query("SELECT id,status FROM record_merge_tasks", ())
+        .await?;
+    let mut result = std::collections::HashMap::new();
+    while let Some(row) = rows.next().await? {
+        let status = serde_json::from_value(serde_json::Value::String(row.get::<String>(1)?))?;
+        result.insert(row.get::<String>(0)?, status);
+    }
+    Ok(result)
 }
 
 pub async fn delete(conn: &Connection, id: &str) -> anyhow::Result<()> {

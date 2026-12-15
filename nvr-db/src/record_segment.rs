@@ -109,13 +109,16 @@ pub async fn upsert(record: &RecordSegment, conn: &Connection) -> anyhow::Result
 
 pub async fn indexed_paths(
     conn: &Connection,
-) -> anyhow::Result<std::collections::HashSet<std::path::PathBuf>> {
+) -> anyhow::Result<std::collections::HashMap<std::path::PathBuf, String>> {
     let mut rows = conn
-        .query("SELECT file_path FROM record_segments", ())
+        .query("SELECT file_path, id FROM record_segments", ())
         .await?;
-    let mut paths = std::collections::HashSet::new();
+    let mut paths = std::collections::HashMap::new();
     while let Some(row) = rows.next().await? {
-        paths.insert(std::path::PathBuf::from(row.get::<String>(0)?));
+        paths.insert(
+            std::path::PathBuf::from(row.get::<String>(0)?),
+            row.get::<String>(1)?,
+        );
     }
     Ok(paths)
 }
