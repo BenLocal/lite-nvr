@@ -106,6 +106,62 @@ class RecordingMergeTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"expected {status}, got {task}")
 
+    def test_storage_reconciles_recordings_and_hls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder) / "data"
+            archive = self.work / "records/camera"
+            live = self.work / "www/device/camera"
+            old = int(time.time()) - 7200
+            relative = time.strftime("%Y-%m-%d/%H/%M-%S", time.localtime(old))
+            source = Path(folder) / "source.ts"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=160x120:rate=25", "-t", "2", "-c:v", "libx264",
+                            str(source)], check=True)
+            data = source.read_bytes()
+
+            def write(root, index, content=data, recent=False):
+                path = root / f"{relative}_{index}.ts"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+                if not recent:
+                    os.utime(path, (old + 2, old + 2))
+                return path
+
+            restored = write(archive, 0)
+            duplicate = write(live, 0)
+            current = write(live, 1)
+            write(archive, 1)
+            (live / "hls.m3u8").write_text(f"#EXTM3U\n{relative}_1.ts?token=test\n")
+            different = write(live, 2, data[:-1] + bytes([data[-1] ^ 1]))
+            write(archive, 2)
+            unique = write(live, 3)
+            recent = write(live, 4, recent=True)
+            write(archive, 4)
+            damaged = write(archive, 5, data[:-1])
+            pending = write(archive, 6, recent=True)
+            for run in range(2):
+                with self.server(unified=True, cleanup=True):
+                    for _ in range(100):
+                        report = self.api("/system/storage")["last_run"]
+                        if report:
+                            break
+                        time.sleep(0.05)
+                    self.assertIsNotNone(report)
+                    self.assertEqual(report["recovered"], 4 if run == 0 else 0)
+                    self.assertEqual(report["removed"], 1 if run == 0 else 0)
+                    self.assertEqual(report["errors"], 1)
+                    self.assertFalse(duplicate.exists())
+                    self.assertTrue(all(p.is_file() for p in
+                                        [restored, current, different, unique, recent, damaged, pending]))
+                with closing(sqlite3.connect(self.db_path)) as db:
+                    rows = db.execute("SELECT file_path, start_time, duration, video_width FROM record_segments").fetchall()
+                    self.assertEqual(len(rows), 4)
+                    self.assertIn(str(restored), [row[0] for row in rows])
+                    for _, start, duration, width in rows:
+                        self.assertEqual(start, old)
+                        self.assertAlmostEqual(duration, 2, delta=0.2)
+                        self.assertEqual(width, 160)
+
     def test_storage_directory_is_scoped_and_cleaned(self):
         with tempfile.TemporaryDirectory() as folder:
             self.work = Path(folder) / "data"

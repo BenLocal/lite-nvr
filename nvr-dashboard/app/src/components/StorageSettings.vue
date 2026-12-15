@@ -129,9 +129,10 @@ onMounted(() => load([]))
           <div v-if="data.last_run" class="report">
             <span>上次清理 {{ formatStartTime(data.last_run.finished_at) }}</span>
             <span>删除 {{ data.last_run.removed }} 个</span>
+            <span>恢复录像索引 {{ data.last_run.recovered }} 条</span>
             <span :class="{ notice: data.last_run.errors }">失败 {{ data.last_run.errors }} 个</span>
           </div>
-          <p v-if="data.cleanup" class="notice"><i class="pi pi-info-circle" /> 启动时和每小时会永久删除无关文件，请勿在此存放其他资料。</p>
+          <p v-if="data.cleanup" class="notice"><i class="pi pi-info-circle" /> 启动时检查遗留直播缓存。启动时和每小时恢复录像索引并永久删除无关文件，每小时检查跳过直播目录。</p>
         </section>
       </div>
     </template>

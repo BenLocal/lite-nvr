@@ -78,6 +78,12 @@ pub(crate) async fn start_zlm_server() -> anyhow::Result<Server> {
         }
         set_global_option("hls.broadcastRecordTs", "1");
         set_global_option("hls.segDur", "60");
+        set_global_option("hls.segNum", "3");
+        set_global_option("hls.segRetain", "2");
+        set_global_option("hls.segKeep", "0");
+        set_global_option("hls.segDelay", "0");
+        // The asynchronous on_record_ts handler still needs the final TS after disconnect.
+        set_global_option("hls.deleteDelaySec", "10");
 
         let mut server = install_hooks()?;
         anyhow::ensure!(
@@ -204,30 +210,41 @@ async fn archive_record_file(
 }
 
 async fn persist_record_ts(record: RecordInfoSnapshot) -> anyhow::Result<()> {
+    let conn = crate::db::app_db_conn()?;
+    let archived_path =
+        archive_record_file(&record.stream, &record.file_name, &record.file_path).await?;
+    let archived_size = tokio::fs::metadata(&archived_path).await?.len() as usize;
+    let (archived_path, meta) = tokio::task::spawn_blocking(move || {
+        ffmpeg_bus::metadata::probe(&archived_path.to_string_lossy())
+            .map(|meta| (archived_path, meta))
+    })
+    .await??;
+    let segment = archive_segment(record, &archived_path, archived_size, &meta);
+    nvr_db::record_segment::upsert(&segment, &conn).await
+}
+
+pub(crate) fn archive_segment(
+    record: RecordInfoSnapshot,
+    archived_path: &Path,
+    archived_size: usize,
+    meta: &ffmpeg_bus::metadata::MediaInfo,
+) -> nvr_db::record_segment::RecordSegment {
     let RecordInfoSnapshot {
         start_time,
         duration,
         file_size,
         file_name,
-        file_path,
         app,
         stream,
         vhost,
         ..
     } = record;
-    let conn = crate::db::app_db_conn()?;
     let now = chrono::Utc::now();
-    let archived_path = archive_record_file(&stream, &file_name, &file_path).await?;
     let archived_path_string = archived_path.to_string_lossy().to_string();
     let archived_folder = archived_path
         .parent()
         .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_default();
-    let archived_size = tokio::fs::metadata(&archived_path).await?.len() as usize;
-    let meta = tokio::task::spawn_blocking(move || {
-        ffmpeg_bus::metadata::probe(&archived_path.to_string_lossy())
-    })
-    .await??;
     let video_stream = meta
         .streams
         .iter()
@@ -236,7 +253,7 @@ async fn persist_record_ts(record: RecordInfoSnapshot) -> anyhow::Result<()> {
         .streams
         .iter()
         .find(|stream| stream.codec_type == "audio");
-    let record = nvr_db::record_segment::RecordSegment {
+    nvr_db::record_segment::RecordSegment {
         id: uuid::Uuid::new_v4().simple().to_string(),
         record_type: 0,
         start_time,
@@ -278,8 +295,7 @@ async fn persist_record_ts(record: RecordInfoSnapshot) -> anyhow::Result<()> {
         reserve_int2: 0,
         create_time: now,
         update_time: now,
-    };
-    nvr_db::record_segment::upsert(&record, &conn).await
+    }
 }
 
 fn parse_rate(value: &str) -> Option<f32> {

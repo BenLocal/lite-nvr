@@ -107,6 +107,19 @@ pub async fn upsert(record: &RecordSegment, conn: &Connection) -> anyhow::Result
     Ok(())
 }
 
+pub async fn indexed_paths(
+    conn: &Connection,
+) -> anyhow::Result<std::collections::HashSet<std::path::PathBuf>> {
+    let mut rows = conn
+        .query("SELECT file_path FROM record_segments", ())
+        .await?;
+    let mut paths = std::collections::HashSet::new();
+    while let Some(row) = rows.next().await? {
+        paths.insert(std::path::PathBuf::from(row.get::<String>(0)?));
+    }
+    Ok(paths)
+}
+
 pub async fn ids_in_folder(
     folder: &str,
     conn: &Connection,

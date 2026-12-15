@@ -38,7 +38,7 @@ export interface StorageListing {
   root: string | null
   host_root: string | null
   cleanup: boolean
-  last_run: { finished_at: number; removed: number; errors: number } | null
+  last_run: { finished_at: number; removed: number; recovered: number; errors: number } | null
   entries: {
     name: string
     label: string | null

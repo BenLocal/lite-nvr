@@ -1,5 +1,7 @@
 //! Browse and clean a dedicated NVR root. All child operations are relative
 //! to an open directory so a replaced symlink cannot redirect the walk.
+mod media;
+
 use anyhow::{Result, ensure};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Serialize;
@@ -23,6 +25,7 @@ pub struct Listing {
 struct Report {
     finished_at: i64,
     removed: usize,
+    recovered: usize,
     errors: usize,
 }
 static LAST: Mutex<Option<Report>> = Mutex::new(None);
@@ -216,17 +219,26 @@ fn list(path: &Path) -> Result<Listing> {
     })
 }
 
-fn sweep(fd: &OwnedFd, path: &Path, report: &mut Report, stop: &CancellationToken) -> Result<()> {
+fn sweep(
+    fd: &OwnedFd,
+    path: &Path,
+    report: &mut Report,
+    media: &mut media::Candidates,
+    startup: bool,
+    stop: &CancellationToken,
+) -> Result<()> {
     ensure!(
         path.components().count() < 64,
         "storage directory nesting too deep"
     );
-    visit(fd, |name, kind, _, _| {
+    visit(fd, |name, kind, _, modified| {
         ensure!(!stop.is_cancelled(), "storage cleanup cancelled");
         let relative = path.join(name);
         let result = match kind {
+            // ZLM owns the live window. Only look for leftovers on startup.
+            FileType::Directory if !startup && relative == Path::new("www") => Ok(()),
             FileType::Directory => {
-                child(fd, name).and_then(|dir| sweep(&dir, &relative, report, stop))
+                child(fd, name).and_then(|dir| sweep(&dir, &relative, report, media, startup, stop))
             }
             FileType::RegularFile if !managed(&relative) => {
                 match fs::unlinkat(fd, name, AtFlags::empty()) {
@@ -237,6 +249,10 @@ fn sweep(fd: &OwnedFd, path: &Path, report: &mut Report, stop: &CancellationToke
                     Err(rustix::io::Errno::NOENT) => Ok(()),
                     Err(e) => Err(e.into()),
                 }
+            }
+            FileType::RegularFile => {
+                media.consider(&relative, modified);
+                Ok(())
             }
             _ => Ok(()),
         };
@@ -252,6 +268,7 @@ pub async fn worker(stop: CancellationToken) {
     let Some(root) = crate::config::config().data_dir().filter(|_| enabled()) else {
         return;
     };
+    let mut startup = true;
     loop {
         if stop.is_cancelled() {
             return;
@@ -259,16 +276,31 @@ pub async fn worker(stop: CancellationToken) {
         let cancel = stop.clone();
         let result = tokio::task::spawn_blocking(move || -> Result<Report> {
             let mut report = Report::default();
-            sweep(&open_root(root)?, Path::new(""), &mut report, &cancel)?;
+            let fd = open_root(root)?;
+            let conn = crate::db::app_db_conn()?;
+            let indexed = tokio::runtime::Handle::current()
+                .block_on(nvr_db::record_segment::indexed_paths(&conn))?;
+            let mut media = media::Candidates::new(root, indexed);
+            sweep(
+                &fd,
+                Path::new(""),
+                &mut report,
+                &mut media,
+                startup,
+                &cancel,
+            )?;
+            media.reconcile(&fd, &conn, &mut report, &cancel)?;
             report.finished_at = chrono::Utc::now().timestamp();
             Ok(report)
         })
         .await;
+        startup = false;
         match result {
             Ok(Ok(report)) => {
                 log::info!(
-                    "storage cleanup: removed {}, errors {}",
+                    "storage cleanup: removed {}, recovered {}, errors {}",
                     report.removed,
+                    report.recovered,
                     report.errors
                 );
                 *LAST.lock().unwrap() = Some(report);
@@ -280,6 +312,7 @@ pub async fn worker(stop: CancellationToken) {
                 log::warn!("storage cleanup: {other:?}");
                 *LAST.lock().unwrap() = Some(Report {
                     finished_at: chrono::Utc::now().timestamp(),
+                    recovered: 0,
                     removed: 0,
                     errors: 1,
                 });

@@ -7,7 +7,7 @@
 ## 一、线上录像链路（nvr + ZLM）
 
 - 开关：设备的 `record` 字段就是 ZLM `Media` 的 `hls_enabled`。录像依赖的正是 ZLM 产出的 HLS 分片；直播预览走 FLV，与 HLS 无关，所以关掉 HLS 就等于关掉录像。
-- 分段：ZLM 全局设置 `hls.segDur=60`、`hls.broadcastRecordTs=1`，每产出一个 `.ts` 分片触发一次 `on_record_ts`。
+- 分段：ZLM 全局设置 `hls.segDur=60`、`hls.broadcastRecordTs=1`，每产出一个 `.ts` 分片触发一次 `on_record_ts`。ZLM 滚动保留 3 个列表分片和 2 个额外分片。断流清理延迟 10 秒，避免立即删除仍待异步复制的末片。
 - 归档：`persist_record_ts` 把 ZLM 的分片**复制**（不是移动）到 `<record_dir>/<stream>/<file_name>`。指定统一数据目录时使用其下的 `records/`，否则归档目录为 `<cwd>/data/records`。随后对归档文件执行 ffprobe 取编码和分辨率，并按 `file_path` upsert 到 `record_segments`。
 - 元数据语义：`start_time` 是 ZLM 给出的 epoch **秒**；`file_size` 取 ZLM 上报值与归档文件实际大小中较大的那个；`stream` 等于设备 id，回放和外送都按它分组。
 - 回放：
@@ -66,5 +66,5 @@
 ## 六、专用存储目录
 
 - 新增持久化数据时，从 `config().data_dir()` 取得根目录，先在 `nvr/src/storage/mod.rs` 的 `managed` 登记文件布局，并在 `storage_test.rs` 增加保留测试。旧版本不认识新格式，回退前先关闭目录清理。
-- `NVR_STORAGE_CLEANUP=1` 只用于专用目录。启动及每小时直接删除未登记的普通文件。目录清理与录制保留策略独立，归档复制和入库之间存在时间差，因此按格式保留 TS 文件。
+- `NVR_STORAGE_CLEANUP=1` 只用于专用目录。启动及每小时清理无关文件、尝试恢复超过 1 小时的无索引归档。仅启动时扫描 `www/`，删除已有相同归档且播放列表不再引用的旧缓存。每小时的任务跳过 `www/`，直播期间由 ZLM 维护分片。
 - `GET /api/system/storage?path=records` 按相对路径列出一层文件，拒绝上级目录、绝对路径和符号链接。下载使用已有的鉴权接口。
