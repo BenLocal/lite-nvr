@@ -81,8 +81,25 @@ test('settings saves player, cleanup policy and manages users', async ({ page })
   await expect(playerCard).toBeHidden()
   const cleanupCard = page.locator('.settings-pane', { hasText: '录制清理' })
   await cleanupCard.getByLabel('启用定时清理').check()
+  await expect(cleanupCard.getByLabel('最低可用空间')).toHaveValue('10 GiB')
+  await expect(cleanupCard.getByLabel('缺失录像宽限期')).toHaveValue('24 小时')
+  await cleanupCard.getByLabel('清理空目录').uncheck()
   await cleanupCard.getByRole('button', { name: '保存' }).click()
-  await expect.poll(() => savedCleanup).toMatchObject({ enabled: true })
+  await expect.poll(() => savedCleanup).toMatchObject({
+    enabled: true, min_free_gb: 10, orphan_merge_hours: 24, missing_index_hours: 24, remove_empty_dirs: false,
+  })
+
+  await page.route('**/api/system/storage*', route => route.fulfill({ json: okJson({
+    root: '/data', cleanup: true, last_run: null,
+    entries: ['records', 'record-merges', 'www'].map(name => ({ name, directory: true })),
+    usage: {
+      records: 1048576, merges: 2097152, live: 3145728, other: 4194304, total: 10485760, skipped: 0,
+      disk: { available: 10737418240, capacity: 21474836480 },
+    },
+  }) }))
+  await sidebar.getByRole('button', { name: '存储目录' }).click()
+  await expect(page.locator('.storage .usage strong')).toHaveText(['10.00 MB', '4.00 MB', '10.00 GB'])
+  await expect(page.locator('.storage .folders .amount')).toHaveText(['1.00 MB', '2.00 MB', '3.00 MB'])
 
   // User management
   await sidebar.getByRole('button', { name: '用户管理' }).click()

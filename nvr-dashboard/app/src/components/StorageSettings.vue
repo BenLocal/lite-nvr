@@ -12,10 +12,10 @@ const loading = ref(false)
 const failed = ref(false)
 const query = ref('')
 const folders = [
-  { name: 'records', title: '录制分片', icon: 'pi-video', tone: 'sky' },
-  { name: 'record-merges', title: '合并任务', icon: 'pi-clone', tone: 'violet' },
-  { name: 'www', title: '直播分片', icon: 'pi-wifi', tone: 'mint' },
-]
+  { name: 'records', bucket: 'records', title: '录制分片', icon: 'pi-video', tone: 'sky' },
+  { name: 'record-merges', bucket: 'merges', title: '合并任务', icon: 'pi-clone', tone: 'violet' },
+  { name: 'www', bucket: 'live', title: '直播分片', icon: 'pi-wifi', tone: 'mint' },
+] as const
 const descriptions: Record<string, string> = {
   'nvr.log': '运行日志', 'nvr.log.prev': '上次运行日志',
 }
@@ -68,11 +68,19 @@ onMounted(() => load([]))
           <code>{{ data.host_root || data.root }}</code>
           <span v-if="data.host_root">容器路径 {{ data.root }}</span>
         </div>
+        <div v-if="data.usage" class="usage">
+          <span>目录合计 <strong>{{ formatFileSize(data.usage.total) }}</strong></span>
+          <span>其他文件 <strong>{{ formatFileSize(data.usage.other) }}</strong></span>
+          <span>磁盘可用 <strong>{{ formatFileSize(data.usage.disk.available) }}</strong> / {{ formatFileSize(data.usage.disk.capacity) }}</span>
+          <span v-if="data.usage.skipped" class="notice">有 {{ data.usage.skipped }} 个目录未统计</span>
+        </div>
         <div v-if="shortcuts.length" class="folders">
           <button v-for="folder in shortcuts" :key="folder.name" type="button" :class="folder.tone" :aria-label="[folder.title, folder.name].join(' ')"
                   @click="load([folder.name], [folder.title])">
             <span class="folder-art" aria-hidden="true"><i class="pi" :class="folder.icon" /></span>
-            <span><strong>{{ folder.title }}</strong><code>{{ folder.name }}</code></span>
+            <span><strong>{{ folder.title }}</strong><code>{{ folder.name }}</code>
+              <span v-if="data.usage" class="amount">{{ formatFileSize(data.usage[folder.bucket]) }}</span>
+            </span>
             <i class="pi pi-angle-right" aria-hidden="true" />
           </button>
         </div>
@@ -129,6 +137,8 @@ onMounted(() => load([]))
           <div v-if="data.last_run" class="report">
             <span>上次清理 {{ formatStartTime(data.last_run.finished_at) }}</span>
             <span>删除 {{ data.last_run.removed }} 个</span>
+            <span>清理空目录 {{ data.last_run.directories }} 个</span>
+            <span>移除失效索引 {{ data.last_run.stale_indexes }} 条</span>
             <span>恢复录像索引 {{ data.last_run.recovered }} 条</span>
             <span :class="{ notice: data.last_run.errors }">失败 {{ data.last_run.errors }} 个</span>
           </div>
@@ -141,6 +151,25 @@ onMounted(() => load([]))
 
 <style scoped>
 .refresh { margin-left:auto; }
+
+.usage {
+  display:flex;
+  flex-wrap:wrap;
+  gap:0.5rem 1.5rem;
+  margin-top:1rem;
+  color:var(--muted);
+}
+
+.usage strong, .amount {
+  color:var(--text-color);
+  font-variant-numeric:tabular-nums;
+}
+
+.amount {
+  display:block;
+  margin-top:0.45rem;
+  font-weight:600;
+}
 
 .storage {
   --line: rgb(148 163 184 / 17%);

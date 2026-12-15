@@ -88,6 +88,10 @@ const cleanup = ref<CleanupConfig>({
   enabled: false,
   max_age_days: 0,
   max_total_gb: 0,
+  min_free_gb: 10,
+  orphan_merge_hours: 24,
+  missing_index_hours: 24,
+  remove_empty_dirs: true,
   interval_minutes: 60,
 })
 const cleanupLoading = ref(true)
@@ -95,7 +99,7 @@ const cleanupSaving = ref(false)
 
 async function loadCleanup() {
   try {
-    cleanup.value = await getCleanup()
+    cleanup.value = { ...cleanup.value, ...await getCleanup() }
   } catch {
     // keep defaults if the endpoint isn't available yet (pre-rebuild)
   } finally {
@@ -335,25 +339,31 @@ onMounted(async () => {
               class="field-input"
               :disabled="cleanupLoading || !cleanup.enabled"
             />
-            <p class="field-hint">删除超过该天数的录制片段;0 表示不按时间清理。</p>
+            <p class="field-hint">删除超过保留天数的录像。设为 0 关闭此规则。</p>
           </div>
 
           <div class="field">
-            <label for="cleanup-size">总容量上限</label>
+            <label for="cleanup-size">录像容量上限</label>
             <InputNumber
               input-id="cleanup-size"
               v-model="cleanup.max_total_gb"
               :min="0"
               :max="1048576"
-              suffix=" GB"
+              suffix=" GiB"
               show-buttons
               size="small"
               class="field-input"
               :disabled="cleanupLoading || !cleanup.enabled"
             />
-            <p class="field-hint">录制总大小超过该值时,从最旧的片段开始删除;0 表示不按容量清理。</p>
+            <p class="field-hint">仅限制已入库录像。超出时优先删除最早的分片，设为 0 关闭此规则。</p>
           </div>
 
+          <div class="field">
+            <label for="cleanup-free">最低可用空间</label>
+            <InputNumber input-id="cleanup-free" v-model="cleanup.min_free_gb" :min="0" :max="1048576"
+                         suffix=" GiB" show-buttons size="small" class="field-input" :disabled="cleanupLoading || !cleanup.enabled" />
+            <p class="field-hint">每分钟检查录像磁盘。空间不足时从最早的录像开始删除，跳过合并中的分片。设为 0 关闭。</p>
+          </div>
           <div class="field">
             <label for="cleanup-interval">运行间隔</label>
             <InputNumber
@@ -367,9 +377,26 @@ onMounted(async () => {
               class="field-input"
               :disabled="cleanupLoading || !cleanup.enabled"
             />
-            <p class="field-hint">后台清理任务的执行周期。</p>
+            <p class="field-hint">保留天数和录像容量上限的检查周期。</p>
           </div>
 
+          <div class="field">
+            <label for="cleanup-orphan">无主合并文件宽限期</label>
+            <InputNumber input-id="cleanup-orphan" v-model="cleanup.orphan_merge_hours" :min="0" :max="87600"
+                         suffix=" 小时" show-buttons size="small" class="field-input" :disabled="cleanupLoading" />
+            <p class="field-hint">按文件最后修改时间计算。保留排队中、运行中的任务和已完成的下载文件。设为 0 关闭。</p>
+          </div>
+          <div class="field">
+            <label for="cleanup-missing">缺失录像宽限期</label>
+            <InputNumber input-id="cleanup-missing" v-model="cleanup.missing_index_hours" :min="0" :max="87600"
+                         suffix=" 小时" show-buttons size="small" class="field-input" :disabled="cleanupLoading" />
+            <p class="field-hint">文件持续缺失且再次确认后才移除索引。设为 0 关闭。</p>
+          </div>
+          <div class="field">
+            <label for="cleanup-empty">清理空目录</label>
+            <ToggleSwitch input-id="cleanup-empty" v-model="cleanup.remove_empty_dirs" :disabled="cleanupLoading" />
+            <p class="field-hint">以上两项宽限期和空目录清理随专用存储目录任务执行，需要启用 NVR_STORAGE_CLEANUP=1。</p>
+          </div>
           <div class="field-actions">
             <Button
               label="保存"

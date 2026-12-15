@@ -22,6 +22,10 @@ export interface CleanupConfig {
   max_age_days: number
   /** Keep total recording size under this many GiB, prune oldest first (0 = off). */
   max_total_gb: number
+  min_free_gb: number
+  orphan_merge_hours: number
+  missing_index_hours: number
+  remove_empty_dirs: boolean
   /** How often the worker runs, in minutes. */
   interval_minutes: number
 }
@@ -38,7 +42,23 @@ export interface StorageListing {
   root: string | null
   host_root: string | null
   cleanup: boolean
-  last_run: { finished_at: number; removed: number; recovered: number; errors: number } | null
+  usage: {
+    disk: { available: number; capacity: number }
+    records: number
+    merges: number
+    live: number
+    other: number
+    total: number
+    skipped: number
+  } | null
+  last_run: {
+    finished_at: number
+    removed: number
+    recovered: number
+    directories: number
+    stale_indexes: number
+    errors: number
+  } | null
   entries: {
     name: string
     label: string | null
