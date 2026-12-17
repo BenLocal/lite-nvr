@@ -169,25 +169,40 @@ async fn list_device_segments(
     }))
 }
 
+fn day_bounds(date: chrono::NaiveDate, zone: chrono_tz::Tz) -> anyhow::Result<(u64, u64)> {
+    use anyhow::Context;
+    let boundary = |day: chrono::NaiveDate| -> anyhow::Result<u64> {
+        let midnight = day.and_time(chrono::NaiveTime::MIN);
+        // A clock change can skip or repeat local midnight.
+        let start = midnight
+            .and_local_timezone(zone)
+            .earliest()
+            .or_else(|| chrono_tz::GapInfo::new(&midnight, &zone)?.end)
+            .context("invalid day boundary")?;
+        Ok(start.timestamp().try_into()?)
+    };
+    Ok((
+        boundary(date)?,
+        boundary(date.succ_opt().context("invalid date")?)?,
+    ))
+}
+
+async fn today_records(
+    device_id: &str,
+    conn: &turso::Connection,
+) -> anyhow::Result<Vec<nvr_db::record_segment::RecordSegment>> {
+    let zone = super::system::timezone(conn).await?;
+    let date = chrono::Utc::now().with_timezone(&zone).date_naive();
+    let (start, end) = day_bounds(date, zone)?;
+    let rows =
+        nvr_db::record_segment::list_by_stream_time_range(device_id, start, end, conn).await?;
+    Ok(filter_existing_records(rows).await)
+}
+
 async fn list_today_device_segments(
     Path(device_id): Path<String>,
 ) -> ApiJsonResult<Vec<PlaybackSegmentItem>> {
-    let conn = app_db_conn()?;
-    let now = chrono::Local::now();
-    let day_start = now
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| anyhow::anyhow!("invalid local day start"))?
-        .and_local_timezone(chrono::Local)
-        .single()
-        .ok_or_else(|| anyhow::anyhow!("invalid local timezone conversion"))?
-        .timestamp() as u64;
-    let day_end = day_start + 24 * 60 * 60;
-    let records = filter_existing_records(
-        nvr_db::record_segment::list_by_stream_time_range(&device_id, day_start, day_end, &conn)
-            .await?,
-    )
-    .await;
+    let records = today_records(&device_id, &app_db_conn()?).await?;
     Ok(ok_json(
         records
             .into_iter()
@@ -465,31 +480,7 @@ async fn playback_playlist(
     let device = nvr_db::device::get(&device_id, &conn)
         .await?
         .ok_or_else(|| anyhow::anyhow!("device not found"))?;
-    let all_records = nvr_db::record_segment::list(&conn).await?;
-    let now = chrono::Local::now();
-    let day_start = now
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| anyhow::anyhow!("invalid local day start"))?
-        .and_local_timezone(chrono::Local)
-        .single()
-        .ok_or_else(|| anyhow::anyhow!("invalid local timezone conversion"))?
-        .timestamp_millis();
-    let day_end = day_start + 24 * 60 * 60 * 1000;
-
-    let mut segments = all_records
-        .into_iter()
-        .filter(|record| {
-            if record.stream != device.id {
-                return false;
-            }
-            let start_ms = (record.start_time as i64) * 1000;
-            let end_ms = start_ms + (record.duration * 1000.0) as i64;
-            end_ms > day_start && start_ms < day_end
-        })
-        .collect::<Vec<_>>();
-    segments = filter_existing_records(segments).await;
-    segments.sort_by_key(|record| record.start_time);
+    let segments = today_records(&device.id, &conn).await?;
 
     let target_duration = segments
         .iter()

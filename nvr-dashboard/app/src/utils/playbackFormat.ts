@@ -1,5 +1,7 @@
+import { formatDateTime } from './timezone'
+
 export function formatStartTime(value: number) {
-  return new Date(value * 1000).toLocaleString('zh-CN', { hour12: false })
+  return formatDateTime(value * 1000)
 }
 
 export function formatDuration(value: number) {

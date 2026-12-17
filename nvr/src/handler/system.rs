@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use tokio_linux_video::{Device, types::CapabilityFlag};
 
 use crate::db::app_db_conn;
-use crate::handler::{ApiJsonResult, ok_json};
+use crate::handler::{ApiJsonResult, ApiResult, ok_json};
 use crate::init::device::build_flv_url;
 use crate::manager;
 
@@ -18,8 +18,37 @@ pub fn system_router() -> Router {
         .route("/list/v4l2/devices", get(list_v4l2_device))
         .route("/list/x11grab/devices", get(list_x11grab_device))
         .route("/settings", get(get_settings).post(save_settings))
+        .route("/timezone", get(get_timezone).post(save_timezone))
         .route("/storage", get(storage))
         .route("/cleanup", get(get_cleanup).post(save_cleanup))
+}
+
+#[derive(Serialize, Deserialize)]
+struct TimezoneSetting {
+    timezone: chrono_tz::Tz,
+}
+
+pub(super) async fn timezone(conn: &turso::Connection) -> anyhow::Result<chrono_tz::Tz> {
+    Ok(nvr_db::config::get_json("timezone", conn)
+        .await?
+        .unwrap_or(chrono_tz::Asia::Shanghai))
+}
+
+async fn get_timezone() -> ApiJsonResult<TimezoneSetting> {
+    let timezone = timezone(&app_db_conn()?).await?;
+    Ok(ok_json(TimezoneSetting { timezone }))
+}
+
+async fn save_timezone(
+    axum::Extension(user): axum::Extension<crate::auth::AuthUser>,
+    Json(req): Json<TimezoneSetting>,
+) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    if user.username != "admin" {
+        return Ok(axum::http::StatusCode::FORBIDDEN.into_response());
+    }
+    nvr_db::config::set_json("timezone", &req.timezone, &app_db_conn()?).await?;
+    Ok(ok_json(req).into_response())
 }
 
 /// Persisted dashboard settings (stored as JSON under config key

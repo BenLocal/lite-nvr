@@ -20,6 +20,7 @@
     "format": "run-s lint:eslint:fix lint:style:fix"
   },
   "dependencies": {
+    "@js-temporal/polyfill": "^0.5.1",
     "@primeuix/themes": "^2.0.3",
     "@primevue/forms": "^4.5.4",
     "hls.js": "^1.5.18",

@@ -26,6 +26,7 @@ futures = { workspace = true }
 # `serde` carries binary Socket.IO payloads (voice chat audio).
 bytes = { workspace = true, features = ["serde"] }
 chrono = { workspace = true }
+chrono-tz = { workspace = true }
 # System performance metrics (CPU / memory / network) for the dashboard homepage.
 sysinfo = "0.33"
 ffmpeg-bus = { path = "../crates/ffmpeg-bus" }

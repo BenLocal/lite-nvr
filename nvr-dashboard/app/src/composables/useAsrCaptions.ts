@@ -1,3 +1,4 @@
+import { formatClock } from '../utils/timezone'
 import { ref, shallowRef } from 'vue'
 import type { Socket } from 'socket.io-client'
 import { startAsr, stopAsr } from '../api/asr'
@@ -38,9 +39,7 @@ export function finalLines(p: CaptionEvent): string[] {
 }
 
 function stamp(): string {
-  const d = new Date()
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  return formatClock(Date.now())
 }
 
 /**

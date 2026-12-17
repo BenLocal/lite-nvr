@@ -1,10 +1,11 @@
+import { seedAuth } from './helpers'
 import { expect, test } from '@playwright/test'
 
 test('detection capabilities failure is retryable and not reported as missing models', async ({
   page,
 }) => {
   let capabilityCalls = 0
-  await page.addInitScript(() => localStorage.setItem('nvr-auth-token', 'e2e-token'))
+  await seedAuth(page)
   await page.route('**/api/device/list', (route) =>
     route.fulfill({ json: { code: 0, message: 'success', data: [] } }),
   )
@@ -38,7 +39,7 @@ test('detection capabilities failure is retryable and not reported as missing mo
 
 test('adding an RTSP device submits validated detection config', async ({ page }) => {
   let submitted: Record<string, unknown> | undefined
-  await page.addInitScript(() => localStorage.setItem('nvr-auth-token', 'e2e-token'))
+  await seedAuth(page)
   await page.route('**/api/device/list', (route) =>
     route.fulfill({ json: { code: 0, message: 'success', data: [] } }),
   )

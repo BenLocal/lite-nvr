@@ -1,3 +1,4 @@
+import { seedAuth } from './helpers'
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 
 test.use({
@@ -11,8 +12,8 @@ test.use({
 async function mockChat(page: Page) {
   const frames: number[] = []
   const state = { frames, stopped: false, disconnected: false }
+  await seedAuth(page, 'test-chat-token')
   await page.addInitScript(() => {
-    localStorage.setItem('nvr-auth-token', 'test-chat-token')
     const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
     navigator.mediaDevices.getUserMedia = async constraints => {
       const stream = await getUserMedia(constraints)
@@ -138,7 +139,7 @@ test('chat sidebar, typed replies, interruption, real microphone frames and rese
 })
 
 test('unavailable service gives a useful message and offers an explicit reconnect', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('nvr-auth-token', 'test-chat-token'))
+  await seedAuth(page, 'test-chat-token')
   await page.routeWebSocket('**/socket.io/**', (ws: WebSocketRoute) => {
     ws.onMessage(message => {
       if (typeof message === 'string' && message.startsWith('40/chat,')) {

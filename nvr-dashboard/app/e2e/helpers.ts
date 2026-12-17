@@ -7,6 +7,9 @@ export interface ApiResponse<T> {
 }
 
 export async function seedAuth(page: Page, token = 'e2e-token'): Promise<void> {
+  await page.route('**/api/system/timezone', route =>
+    route.fulfill({ json: okJson({ timezone: 'Asia/Shanghai' }) }),
+  )
   await page.addInitScript((t) => {
     localStorage.setItem('nvr-auth-token', t)
   }, token)

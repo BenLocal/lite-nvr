@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { formatClock, formatDateTime, localDay, timeZone } from '../utils/timezone'
 import RecordMergeTasks from './RecordMergeTasks.vue'
 import TimedMergeForm from './TimedMergeForm.vue'
 import { formatDuration, formatFileSize, formatStartTime } from '../utils/playbackFormat'
@@ -26,7 +27,6 @@ import { getAuthToken } from '../auth/token'
 import { useAppToast } from '../utils/toast'
 import type Hls from 'hls.js'
 
-const DAY_SECONDS = 24 * 60 * 60
 const TIMELINE_MAX_ZOOM = 48
 
 type PlaybackMode = 'segment' | 'playlist'
@@ -78,16 +78,18 @@ const activeDevice = computed(() =>
 const activeDeviceSegments = computed(() => deviceSegmentsMap.value[activeDeviceId.value] ?? [])
 const activeTodaySegments = computed(() => todayDeviceSegmentsMap.value[activeDeviceId.value] ?? [])
 
-const todayRange = computed(() => {
-  const now = new Date()
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const end = new Date(start)
-  end.setDate(start.getDate() + 1)
-  return {
-    startMs: start.getTime(),
-    endMs: end.getTime(),
-  }
-})
+const nowMs = ref(Date.now())
+const todayRange = computed(() => localDay(nowMs.value))
+const daySeconds = computed(() => (todayRange.value.endMs - todayRange.value.startMs) / 1000)
+
+// Keep the open playlist pinned to its day. Refresh before the next playback.
+function refreshPlaybackDay() {
+  const now = Date.now()
+  if (now >= todayRange.value.startMs && now < todayRange.value.endMs) return
+  nowMs.value = now
+  todayDeviceSegmentsMap.value = {}
+  resetPlayback(true)
+}
 
 const todaySegments = computed(() => {
   const device = activeDevice.value
@@ -139,11 +141,11 @@ const timelineContentStyle = computed(() => ({ width: `${timelineZoom.value * 10
 const timelineTicks = computed(() => {
   const step = tickStepSeconds(timelineZoom.value)
   const ticks: { second: number; leftPct: number; label: string; transform: string }[] = []
-  for (let second = 0; second <= DAY_SECONDS; second += step) {
-    const leftPct = (second / DAY_SECONDS) * 100
+  for (let second = 0; second <= daySeconds.value; second += step) {
+    const leftPct = (second / daySeconds.value) * 100
     const transform =
       second === 0 ? 'translateX(0)' : leftPct >= 100 ? 'translateX(-100%)' : 'translateX(-50%)'
-    ticks.push({ second, leftPct, label: formatTickLabel(second, step), transform })
+    ticks.push({ second, leftPct, label: formatTickLabel(second), transform })
   }
   return ticks
 })
@@ -190,7 +192,7 @@ watch(timelineSecond, (second) => {
   if (!scroll) {
     return
   }
-  const x = (second / DAY_SECONDS) * scroll.scrollWidth
+  const x = (second / daySeconds.value) * scroll.scrollWidth
   const viewLeft = scroll.scrollLeft
   const viewRight = viewLeft + scroll.clientWidth
   if (x < viewLeft + 40 || x > viewRight - 40) {
@@ -246,16 +248,19 @@ async function ensureDeviceSegments(deviceId: string) {
 }
 
 async function ensureTodayDeviceSegments(deviceId: string) {
+  if (!playbackVisible.value) refreshPlaybackDay()
   if (!deviceId || todayDeviceSegmentsMap.value[deviceId]) {
     return
   }
   try {
+    const day = todayRange.value.startMs
     const segments = await listTodayDevicePlaybackSegments(deviceId)
+    if (day !== todayRange.value.startMs) return
     todayDeviceSegmentsMap.value = {
       ...todayDeviceSegmentsMap.value,
       [deviceId]: segments,
     }
-    const firstSegment = segments[0]
+    const firstSegment = todaySegments.value[0]
     if (activeDeviceId.value === deviceId) {
       timelineSecond.value = firstSegment ? segmentStartInDay(firstSegment) : 0
     }
@@ -353,10 +358,6 @@ function confirmDeleteAllSegments() {
   })
 }
 
-function formatDateTime(value: string) {
-  return new Date(value).toLocaleString('zh-CN', { hour12: false })
-}
-
 function formatVideoInfo(segment: PlaybackSegmentItem) {
   const size =
     segment.video_width > 0 && segment.video_height > 0
@@ -377,23 +378,28 @@ function formatAudioInfo(segment: PlaybackSegmentItem) {
 }
 
 function formatSegmentRange(segment: PlaybackSegmentItem) {
-  return `${formatStartTime(segment.start_time)} - ${formatDateTime(
-    new Date(segment.start_time * 1000 + segment.duration * 1000).toISOString(),
-  )}`
+  return `${formatStartTime(segment.start_time)} - ${formatEndTime(segment)}`
 }
 
 function formatEndTime(segment: PlaybackSegmentItem) {
-  return new Date(segment.start_time * 1000 + segment.duration * 1000).toLocaleString('zh-CN', {
-    hour12: false,
-  })
+  return formatDateTime((segment.start_time + segment.duration) * 1000)
+}
+
+// Keep the signed offset for seeking inside a segment that spans local midnight.
+function segmentOffset(segment: PlaybackSegmentItem) {
+  return segment.start_time - todayRange.value.startMs / 1000
 }
 
 function segmentStartInDay(segment: PlaybackSegmentItem) {
-  return Math.max(0, Math.floor((segment.start_time * 1000 - todayRange.value.startMs) / 1000))
+  return Math.max(0, segmentOffset(segment))
 }
 
 function segmentEndInDay(segment: PlaybackSegmentItem) {
-  return Math.min(DAY_SECONDS, segmentStartInDay(segment) + Math.ceil(segment.duration))
+  return Math.min(daySeconds.value, segmentOffset(segment) + Math.ceil(segment.duration))
+}
+
+function dayPosition(segment: PlaybackSegmentItem, elapsed: number) {
+  return Math.max(0, Math.min(daySeconds.value, segmentOffset(segment) + elapsed))
 }
 
 function buildTimelineBackground(segments: PlaybackSegmentItem[]) {
@@ -405,8 +411,8 @@ function buildTimelineBackground(segments: PlaybackSegmentItem[]) {
   for (const segment of segments) {
     const start = Math.max(current, segmentStartInDay(segment))
     const end = Math.max(start, segmentEndInDay(segment))
-    const startPct = (start / DAY_SECONDS) * 100
-    const endPct = (end / DAY_SECONDS) * 100
+    const startPct = (start / daySeconds.value) * 100
+    const endPct = (end / daySeconds.value) * 100
     if (start > current) {
       stops.push(`#d1d5db ${startPct}%`)
     }
@@ -414,8 +420,8 @@ function buildTimelineBackground(segments: PlaybackSegmentItem[]) {
     stops.push(`#38bdf8 ${endPct}%`)
     current = end
   }
-  if (current < DAY_SECONDS) {
-    stops.push(`#d1d5db ${(current / DAY_SECONDS) * 100}%`)
+  if (current < daySeconds.value) {
+    stops.push(`#d1d5db ${(current / daySeconds.value) * 100}%`)
     stops.push('#d1d5db 100%')
   }
   return `linear-gradient(90deg, ${stops.join(', ')})`
@@ -527,7 +533,7 @@ function updateTimelineFromPointer(clientX: number) {
   // accounts for horizontal scroll, so this maps a click to a day-second.
   const rect = track.getBoundingClientRect()
   const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
-  timelineSecond.value = Math.round(ratio * DAY_SECONDS)
+  timelineSecond.value = Math.round(ratio * daySeconds.value)
 }
 
 // Coarser ticks when zoomed out, finer as the day widens, so labels stay legible.
@@ -540,11 +546,8 @@ function tickStepSeconds(zoom: number) {
   return 7200
 }
 
-function formatTickLabel(second: number, step: number) {
-  const clamped = Math.min(DAY_SECONDS, second)
-  const hours = String(Math.floor(clamped / 3600)).padStart(2, '0')
-  const minutes = String(Math.floor((clamped % 3600) / 60)).padStart(2, '0')
-  return step >= 3600 ? `${hours}:00` : `${hours}:${minutes}`
+function formatTickLabel(second: number) {
+  return formatDaySecond(second).slice(0, 5)
 }
 
 function clampZoom(zoom: number) {
@@ -556,7 +559,7 @@ function centerTimelineOn(second: number) {
   if (!scroll) {
     return
   }
-  const ratio = Math.max(0, Math.min(1, second / DAY_SECONDS))
+  const ratio = Math.max(0, Math.min(1, second / daySeconds.value))
   scroll.scrollLeft = ratio * scroll.scrollWidth - scroll.clientWidth / 2
 }
 
@@ -596,7 +599,7 @@ function onTimelineWheel(event: WheelEvent) {
   }
   const rect = scroll.getBoundingClientRect()
   const anchorSecond =
-    ((event.clientX - rect.left + scroll.scrollLeft) / scroll.scrollWidth) * DAY_SECONDS
+    ((event.clientX - rect.left + scroll.scrollLeft) / scroll.scrollWidth) * daySeconds.value
   const zoom = clampZoom(timelineZoom.value * (event.deltaY < 0 ? 1.3 : 1 / 1.3))
   if (zoom === timelineZoom.value) {
     return
@@ -607,7 +610,7 @@ function onTimelineWheel(event: WheelEvent) {
     if (!el) {
       return
     }
-    el.scrollLeft = (anchorSecond / DAY_SECONDS) * el.scrollWidth - (event.clientX - rect.left)
+    el.scrollLeft = (anchorSecond / daySeconds.value) * el.scrollWidth - (event.clientX - rect.left)
   })
 }
 
@@ -618,8 +621,8 @@ function resolveTimelineTarget(targetSecond: number) {
   }
   const start = segmentStartInDay(segment)
   const end = segmentEndInDay(segment)
-  const offset = targetSecond >= start && targetSecond <= end ? targetSecond - start : 0
   const daySecond = targetSecond >= start && targetSecond <= end ? targetSecond : start
+  const offset = daySecond - segmentOffset(segment)
   return {
     segment,
     offset,
@@ -662,7 +665,7 @@ async function playSegment(segment: PlaybackSegmentItem, offsetSecond = 0, autop
   pendingSeekSecond.value = Math.max(0, Math.min(offsetSecond, Math.max(segment.duration - 0.1, 0)))
   currentSegmentId.value = segment.id
   currentPlaybackSecond.value = pendingSeekSecond.value
-  timelineSecond.value = segmentStartInDay(segment) + pendingSeekSecond.value
+  timelineSecond.value = dayPosition(segment, pendingSeekSecond.value)
   playbackVisible.value = true
 
   if (currentPlayerUrl.value !== nextUrl) {
@@ -754,7 +757,7 @@ function onVideoTimeUpdate() {
     return
   }
   currentPlaybackSecond.value = player.currentTime
-  timelineSecond.value = Math.min(DAY_SECONDS, segmentStartInDay(currentSegment.value) + player.currentTime)
+  timelineSecond.value = dayPosition(currentSegment.value, player.currentTime)
 }
 
 function onVideoEnded() {
@@ -828,7 +831,7 @@ function timelineByPlaylistSecond(playlistSecond: number) {
       return {
         segment,
         segmentSecond,
-        daySecond: Math.min(DAY_SECONDS, segmentStartInDay(segment) + segmentSecond),
+        daySecond: dayPosition(segment, segmentSecond),
       }
     }
     total = nextTotal
@@ -845,13 +848,9 @@ function timelineByPlaylistSecond(playlistSecond: number) {
 }
 
 function formatDaySecond(second: number) {
-  const clamped = Math.max(0, Math.min(DAY_SECONDS, Math.floor(second)))
-  const hours = String(Math.floor(clamped / 3600)).padStart(2, '0')
-  const minutes = String(Math.floor((clamped % 3600) / 60)).padStart(2, '0')
-  const seconds = String(clamped % 60).padStart(2, '0')
-  return `${hours}:${minutes}:${seconds}`
+  if (second >= daySeconds.value) return '24:00:00'
+  return formatClock(todayRange.value.startMs + Math.max(0, second) * 1000)
 }
-
 </script>
 
 <template>
@@ -1100,7 +1099,7 @@ function formatDaySecond(second: number) {
         <div v-if="playbackMode === 'playlist'" class="timeline-card timeline-card-dialog">
           <div class="timeline-header">
             <div>
-              <div class="timeline-title">当天时间轴</div>
+              <div class="timeline-title">当天时间轴 · {{ timeZone }}</div>
               <div class="timeline-subtitle">
                 蓝色表示有录制片段，灰色表示无数据。当前定位：{{ currentTimelineLabel }}。
                 当前模式：{{ playbackMode === 'playlist' ? 'm3u8 连续回放' : 'TS 单片段播放' }}
@@ -1164,7 +1163,7 @@ function formatDaySecond(second: number) {
                   <div class="timeline-track-background" :style="{ background: timelineBackground }" />
                   <div
                     class="timeline-marker"
-                    :style="{ left: `${(timelineSecond / DAY_SECONDS) * 100}%` }"
+                    :style="{ left: `${(timelineSecond / daySeconds) * 100}%` }"
                   >
                     <span class="timeline-marker-line" />
                     <span class="timeline-marker-dot" />

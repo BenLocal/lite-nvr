@@ -1,6 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PrimeVue from 'primevue/config'
+import { localDay } from '../utils/timezone'
 import PlaybackView from './PlaybackView.vue'
 import {
   listPlayback, listDevicePlaybackSegments, listTodayDevicePlaybackSegments, createMergeTask, listMergeTasks,
@@ -38,8 +39,7 @@ vi.mock('../utils/toast', () => ({ useAppToast: () => ({ info: vi.fn(), error: v
 vi.mock('primevue/useconfirm', () => ({ useConfirm: () => ({ require: vi.fn() }) }))
 
 function segment(id: string, offset: number): PlaybackSegmentItem {
-  const now = new Date()
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12).getTime() / 1000
+  const start = localDay(Date.now()).startMs / 1000 + 12 * 3600
   return {
     id, start_time: start + offset, duration: 60, file_size: 1024,
     file_name: `${id}.ts`, file_path: `/records/${id}.ts`,
@@ -193,7 +193,7 @@ describe('playback segment continuation', () => {
     await flushPromises()
     expect(createTimedMergeTask).toHaveBeenCalledTimes(2)
     expect(createTimedMergeTask).toHaveBeenCalledWith('back', '夜间_后门.mp4',
-      Date.parse(start) / 1000, Date.parse(end) / 1000)
+      Date.parse(start + '+08:00') / 1000, Date.parse(end + '+08:00') / 1000)
     expect(wrapper.text()).toContain('前门 · 设备不存在')
     expect(wrapper.text()).toContain('已选 1 台')
     await wrapper.get('.timed-merge').trigger('submit')
@@ -232,6 +232,42 @@ describe('playback segment continuation', () => {
     await video.trigger('ended')
     await flushPromises()
     expect(video.attributes('src')).toBe('/api/playback/segment-playlist/last')
+    wrapper.unmount()
+  })
+
+  it('keeps an open playlist at midnight and reloads the new day on reopening', async () => {
+    const midnight = localDay(Date.now()).endMs
+    const now = vi.spyOn(Date, 'now').mockReturnValue(midnight - 1000)
+    const wrapper = await mountPlayback()
+    const open = () => wrapper.findAll('button').find(button => button.text() === '打开回放')?.trigger('click')
+    try {
+      await open()
+      await flushPromises()
+      now.mockReturnValue(midnight + 60000)
+      expect(wrapper.get('.timeline-stats').text()).toContain('1 / 3')
+      wrapper.getComponent({ name: 'Dialog' }).vm.$emit('update:visible', false)
+      await vi.waitFor(() => expect(wrapper.find('.timeline-stats').exists()).toBe(false))
+      vi.mocked(listTodayDevicePlaybackSegments).mockResolvedValue([{ ...first, start_time: midnight / 1000 }])
+      await open()
+      await flushPromises()
+      expect(listTodayDevicePlaybackSegments).toHaveBeenCalledTimes(2)
+      await vi.waitFor(() => expect(wrapper.get('.timeline-stats').text()).toContain('1 / 1'))
+    } finally {
+      now.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('seeks past the previous day in a segment that crosses midnight', async () => {
+    const midnight = localDay(Date.now()).startMs / 1000
+    vi.mocked(listTodayDevicePlaybackSegments).mockResolvedValue([{ ...first, start_time: midnight - 55 }])
+    const wrapper = await mountPlayback()
+    await wrapper.findAll('button').find(button => button.text() === '打开回放')?.trigger('click')
+    await flushPromises()
+    const video = wrapper.get('video')
+    await video.trigger('loadedmetadata')
+    expect(video.element.currentTime).toBe(55)
+    expect(wrapper.get('.timeline-subtitle').text()).toContain('00:00:00')
     wrapper.unmount()
   })
 

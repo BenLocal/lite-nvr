@@ -1,5 +1,6 @@
 <script setup lang="ts">
 /* eslint-disable @typescript-eslint/no-unused-vars -- bindings are consumed by the external SFC template. */
+import { formatDateTime } from "../utils/timezone";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import Button from "primevue/button";
@@ -235,7 +236,7 @@ function confirmDelete(device: DeviceItem) {
 }
 
 function formatTime(value: string) {
-  return new Date(value).toLocaleString("zh-CN", { hour12: false });
+  return formatDateTime(value);
 }
 
 // Never expose a xiaomi device's raw input_value (it holds the secret token) in

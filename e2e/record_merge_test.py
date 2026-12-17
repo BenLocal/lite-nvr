@@ -99,6 +99,42 @@ class RecordingMergeTest(unittest.TestCase):
             db.execute("UPDATE record_segments SET file_name='clip_2.ts',start_time=1700000000 WHERE id='2'")
             db.commit()
 
+    def test_global_timezone_and_playback_day(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            endpoint = "/system/timezone"
+            with self.server():
+                self.assertEqual(self.api(endpoint)["timezone"], "Asia/Shanghai")
+                self.api("/user/add", dict(username="viewer", password="test-reader-123"))
+                self.token = self.api("/user/login", dict(username="viewer", password="test-reader-123"))["token"]
+                with self.assertRaises(HTTPError) as err:
+                    self.api(endpoint, dict(timezone="UTC"))
+                self.assertEqual(err.exception.code, 403)
+                err.exception.close()
+            self.seed()
+            midnight = int(time.time()) // 86400 * 86400
+            with closing(sqlite3.connect(self.db_path)) as db:
+                for i, offset in enumerate((-2, -1, 0)):
+                    db.execute("UPDATE record_segments SET start_time=? WHERE id=?", (midnight + offset, str(i)))
+                db.commit()
+            with self.server():
+                with self.assertRaises(HTTPError) as err:
+                    self.api(endpoint, dict(timezone="invalid/zone"))
+                self.assertEqual(err.exception.code, 422)
+                err.exception.close()
+                self.assertEqual(self.api(endpoint)["timezone"], "Asia/Shanghai")
+                self.assertEqual(self.api(endpoint, dict(timezone="UTC"))["timezone"], "UTC")
+            with self.server():
+                self.token = self.api("/user/login", dict(username="viewer", password="test-reader-123"))["token"]
+                self.assertEqual(self.api(endpoint)["timezone"], "UTC")
+                today = self.api("/playback/device/test/today")
+                self.assertEqual([(r["id"], r["start_time"]) for r in today], [("1", midnight - 1), ("2", midnight)])
+                with self.request("/playback/playlist/test") as response:
+                    entries = [line.split("?")[0].split("/")[-1] for line in response.read().decode().splitlines()
+                               if line.startswith("/api/playback/segment/")]
+                self.assertEqual(entries, ["1", "2"])
+                self.assertEqual(self.api("/playback/device/test/segments")["total"], 3)
+
     def wait_status(self, path, status):
         for _ in range(150):
             task = self.api(path)

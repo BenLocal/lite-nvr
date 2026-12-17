@@ -1,3 +1,4 @@
+/// <reference lib="es2022.intl" />
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {

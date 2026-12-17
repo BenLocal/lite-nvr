@@ -252,8 +252,8 @@ pub async fn list_by_stream_time_range(
                 audio_codec, audio_sample_rate, audio_channels, audio_bit_rate,
                 reserve_text1, reserve_text2, reserve_text3, reserve_int1, reserve_int2, create_time, update_time
             FROM record_segments
-            WHERE stream = ?1 AND start_time >= ?2 AND start_time < ?3
-            ORDER BY start_time ASC, update_time ASC
+            WHERE stream = ?1 AND start_time < ?3 AND duration > 0 AND start_time + duration > ?2
+            ORDER BY start_time ASC, update_time ASC, id ASC
             "#,
             (stream, start_time as i64, end_time as i64),
         )

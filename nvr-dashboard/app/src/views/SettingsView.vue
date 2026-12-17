@@ -15,7 +15,8 @@ import InputNumber from 'primevue/inputnumber'
 import ToggleSwitch from 'primevue/toggleswitch'
 import { useConfirm } from 'primevue/useconfirm'
 import { useAppToast } from '../utils/toast'
-import { getCleanup, saveCleanup, type CleanupConfig, type PlayerBackend } from '../api/settings'
+import { formatDateTime, timeZone } from '../utils/timezone'
+import { saveTimeZone, getCleanup, saveCleanup, type CleanupConfig, type PlayerBackend } from '../api/settings'
 import {
   addUser,
   changePassword,
@@ -32,6 +33,7 @@ import {
 
 const sections = computed(() => [
   { id: 'player', label: '播放器', icon: 'pi-play-circle' },
+  { id: 'timezone', label: '时区', icon: 'pi-globe' },
   { id: 'transport', label: '录像转存', icon: 'pi-upload' },
   { id: 'storage', label: '存储目录', icon: 'pi-folder-open' },
   ...(currentUsername.value === 'admin' ? [{ id: 'plugins', label: '插件管理', icon: 'pi-box' }] : []),
@@ -222,9 +224,30 @@ function onRemoveUser(user: UserListItem) {
   })
 }
 
-function formatUserTime(iso: string) {
-  const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString()
+const zoneDraft = ref(timeZone.value)
+const zoneSaving = ref(false)
+const zoneOptions = computed(() => {
+  const available = Intl.supportedValuesOf?.('timeZone') ?? ['Asia/Tokyo', 'Europe/London', 'America/New_York']
+  const zones = new Set(['UTC', 'Etc/UTC', 'Asia/Shanghai', timeZone.value, ...available])
+  const now = new Date()
+  return [...zones].map(value => {
+    const label = new Intl.DateTimeFormat('zh-CN', { timeZoneName: 'long', timeZone: value })
+      .formatToParts(now).find(part => part.type === 'timeZoneName')?.value
+    return { value, label: label ? value + ' · ' + label : value }
+  })
+})
+
+async function onSaveZone() {
+  zoneSaving.value = true
+  try {
+    const saved = await saveTimeZone(zoneDraft.value)
+    timeZone.value = zoneDraft.value = saved.timezone
+    appToast.success('已保存', '全站时区已更新')
+  } catch (error) {
+    appToast.errorFrom('保存失败', error, '无法保存时区')
+  } finally {
+    zoneSaving.value = false
+  }
 }
 
 onMounted(async () => {
@@ -261,6 +284,32 @@ onMounted(async () => {
         size="small"
       />
     </aside>
+
+    <Card v-if="activeSection === 'timezone'" class="data-card settings-pane">
+      <template #header>
+        <div class="card-header">
+          <i class="pi pi-globe card-header-icon" />
+          <span class="card-header-title">时区</span>
+        </div>
+      </template>
+      <template #content>
+        <form class="form-horizontal" @submit.prevent="onSaveZone">
+          <div class="field">
+            <span id="timezone-label" class="field-label">系统时区</span>
+            <Select v-model="zoneDraft" aria-labelledby="timezone-label" size="small" filter
+                    :options="zoneOptions" option-label="label" option-value="value"
+                    filter-placeholder="搜索地区、时区名称或 UTC" class="field-input"
+                    :disabled="currentUsername !== 'admin' || zoneSaving" />
+            <p class="field-hint">当前时间预览 {{ formatDateTime(Date.now(), zoneDraft) }}</p>
+            <p class="field-hint">所有用户共用此时区。时间输入、回放日期和时间显示按此设置转换，数据库统一保存 UTC 时间。</p>
+            <p v-if="currentUsername !== 'admin'" class="field-hint">仅管理员可以更改时区。</p>
+          </div>
+          <div v-if="currentUsername === 'admin'" class="field-actions">
+            <Button type="submit" size="small" icon="pi pi-check" label="保存" :loading="zoneSaving" />
+          </div>
+        </form>
+      </template>
+    </Card>
 
     <PluginSettings v-if="activeSection === 'plugins' && currentUsername === 'admin'" />
     <StorageSettings v-if="activeSection === 'storage'" />
@@ -504,10 +553,10 @@ onMounted(async () => {
             </template>
           </Column>
           <Column field="create_time" header="创建时间">
-            <template #body="{ data }">{{ formatUserTime(data.create_time) }}</template>
+            <template #body="{ data }">{{ formatDateTime(data.create_time) }}</template>
           </Column>
           <Column field="update_time" header="更新时间">
-            <template #body="{ data }">{{ formatUserTime(data.update_time) }}</template>
+            <template #body="{ data }">{{ formatDateTime(data.update_time) }}</template>
           </Column>
           <Column header="操作" class="user-actions-column">
             <template #body="{ data }">

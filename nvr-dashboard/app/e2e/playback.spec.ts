@@ -131,7 +131,7 @@ test('playback lists segments, shows detail dialog and deletes a segment', async
 })
 
 test.describe('timed merge', () => {
-  test.use({ timezoneId: 'Asia/Shanghai' })
+  test.use({ timezoneId: 'America/Los_Angeles' })
 
   test('keeps the active camera, selects every page, and retries only failed submissions', async ({ page }) => {
     const errors = trackPageErrors(page)

@@ -74,3 +74,11 @@ export interface StorageListing {
 export function getStorage(path: string) {
   return request<StorageListing>(`/system/storage?path=${encodeURIComponent(path)}`)
 }
+
+export function getTimeZone() {
+  return request<{ timezone: string }>('/system/timezone')
+}
+
+export function saveTimeZone(timezone: string) {
+  return request<{ timezone: string }>('/system/timezone', { method: 'POST', body: { timezone } })
+}

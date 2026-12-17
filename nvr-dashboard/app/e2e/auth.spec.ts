@@ -19,6 +19,7 @@ test('login shows error on failure and redirects to original route on success', 
 }) => {
   const errors = trackPageErrors(page)
   let attempts = 0
+  await page.route('**/api/system/timezone', route => route.fulfill({ json: okJson({ timezone: 'UTC' }) }))
 
   await page.route('**/api/user/login', async (route) => {
     attempts++

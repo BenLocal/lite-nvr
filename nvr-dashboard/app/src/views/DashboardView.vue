@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { timeZone, formatClock } from '../utils/timezone'
 import Card from 'primevue/card'
 import ProgressBar from 'primevue/progressbar'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -35,7 +36,7 @@ const loadText = computed(() => {
 })
 const metricsUpdatedText = computed(() => {
   const ts = metrics.value?.sampled_at_ms ?? 0
-  return ts > 0 ? new Date(ts).toLocaleTimeString('zh-CN', { hour12: false }) : '—'
+  return ts > 0 ? formatClock(ts) : '—'
 })
 
 const stats = computed(() => {
@@ -127,7 +128,7 @@ onUnmounted(() => {
       </div>
       <div class="header-time">
         {{ new Date().toLocaleString('zh-CN', {
-          year: 'numeric',
+          timeZone, year: 'numeric',
           month: '2-digit',
           day: '2-digit',
           hour: '2-digit',

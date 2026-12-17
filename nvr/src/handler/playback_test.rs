@@ -95,3 +95,18 @@ fn playlist_token_suffix_echoes_only_matching_authenticated_token() {
     };
     assert_eq!(control_query.uri_suffix(Some(&control_auth)), "");
 }
+
+#[test]
+fn local_day_boundaries_follow_timezone_transitions() {
+    use chrono_tz::{America::New_York, Asia::Shanghai, UTC};
+    let date = |m, d| chrono::NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+    let bounds = |m, d, zone| day_bounds(date(m, d), zone).unwrap();
+    assert_eq!(bounds(12, 17, UTC).0 - bounds(12, 17, Shanghai).0, 8 * 3600);
+    for (month, day, hours) in [(3, 8, 23), (11, 1, 25)] {
+        let (start, end) = bounds(month, day, New_York);
+        assert_eq!(end - start, hours * 3600);
+    }
+    let day = chrono::NaiveDate::from_ymd_opt(2018, 11, 4).unwrap();
+    let (start, end) = day_bounds(day, chrono_tz::America::Sao_Paulo).unwrap();
+    assert_eq!(end - start, 23 * 3600);
+}

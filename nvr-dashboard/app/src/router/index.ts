@@ -1,3 +1,5 @@
+import { getTimeZone } from '../api/settings'
+import { timeZone } from '../utils/timezone'
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 
@@ -66,7 +68,7 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const { isLoggedIn } = useAuth()
   const requiresAuth = to.matched.some((r) => r.meta.requiresAuth)
   const guestOnly = to.matched.some((r) => r.meta.guest)
@@ -76,6 +78,14 @@ router.beforeEach((to) => {
   }
   if (guestOnly && isLoggedIn.value) {
     return { name: 'home' }
+  }
+  if (requiresAuth) {
+    try {
+      const settings = await getTimeZone()
+      if (settings?.timezone) timeZone.value = settings.timezone
+    } catch {
+      // Keep the last known zone when the server is temporarily unavailable.
+    }
   }
   return true
 })

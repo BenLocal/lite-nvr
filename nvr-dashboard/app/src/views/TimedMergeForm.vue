@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { timeZone, parseWallTime } from '../utils/timezone'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import MultiSelect from 'primevue/multiselect'
@@ -19,8 +20,8 @@ const failures = ref<string[]>([])
 const created = ref(0)
 
 const allSelected = computed(() => devices.value.length > 0 && selected.value.length === devices.value.length)
-const startTime = computed(() => new Date(start.value).getTime() / 1000)
-const endTime = computed(() => new Date(end.value).getTime() / 1000)
+const startTime = computed(() => parseWallTime(start.value))
+const endTime = computed(() => parseWallTime(end.value))
 const validRange = computed(() => startTime.value >= 0 && endTime.value > startTime.value)
 const canSubmit = computed(() =>
   !loading.value && !submitting.value && name.value.trim() && selected.value.length && validRange.value,
@@ -113,6 +114,7 @@ async function submit() {
         </div>
         <small v-else-if="!loading && !devices.length">暂无可选设备</small>
       </div>
+      <small>任务时间按 {{ timeZone }} 输入。</small>
       <div class="field-grid">
         <div class="field">
           <label for="merge-start">开始时间</label>
@@ -123,7 +125,10 @@ async function submit() {
           <InputText id="merge-end" v-model="end" type="datetime-local" step="1" required :disabled="submitting" />
         </div>
       </div>
-      <small v-if="start && end && !validRange" role="alert">结束时间必须晚于开始时间。</small>
+      <small v-if="(start && !Number.isFinite(startTime)) || (end && !Number.isFinite(endTime))" role="alert">
+        该时区的时间不存在或重复，请避开夏令时切换时段。
+      </small>
+      <small v-else-if="start && end && !validRange" role="alert">结束时间必须晚于开始时间。</small>
       <div v-if="failures.length || submitting" aria-live="polite">
         已创建 {{ created }} 个任务
         <p v-for="(failure, index) in failures" :key="index">{{ failure }}</p>

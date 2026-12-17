@@ -5,6 +5,13 @@ test('settings saves player, cleanup policy and manages users', async ({ page })
   const errors = trackPageErrors(page)
   await seedAuth(page)
 
+  let timezone = 'Asia/Shanghai'
+  await page.route('**/api/system/timezone', async route => {
+    if (route.request().method() === 'POST') {
+      timezone = route.request().postDataJSON().timezone
+    }
+    await route.fulfill({ json: okJson({ timezone }) })
+  })
   let savedPlayer: Record<string, unknown> | undefined
   let savedCleanup: Record<string, unknown> | undefined
   let addedUser: Record<string, unknown> | undefined
@@ -75,6 +82,13 @@ test('settings saves player, cleanup policy and manages users', async ({ page })
   await page.getByRole('option', { name: '自动' }).click()
   await playerCard.getByRole('button', { name: '保存' }).click()
   await expect.poll(() => savedPlayer).toEqual({ player: 'auto' })
+
+  await sidebar.getByRole('button', { name: '时区', exact: true }).click()
+  const zoneCard = page.locator('.settings-pane', { hasText: '系统时区' })
+  await zoneCard.getByRole('combobox', { name: '系统时区' }).click()
+  await page.getByRole('option', { name: /^UTC ·/ }).click()
+  await zoneCard.getByRole('button', { name: '保存' }).click()
+  await expect.poll(() => timezone).toBe('UTC')
 
   // Cleanup policy
   await sidebar.getByRole('button', { name: '录制清理' }).click()
