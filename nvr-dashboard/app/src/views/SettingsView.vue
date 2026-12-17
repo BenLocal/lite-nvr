@@ -664,7 +664,7 @@ onMounted(async () => {
   padding: 1.25rem 0 0;
 }
 
-.settings-pane .form-horizontal {
+.settings-pane :deep(.form-horizontal) {
   max-width: 40rem;
 }
 

@@ -126,3 +126,57 @@ test('settings saves player, cleanup policy and manages users', async ({ page })
   await expect(usersCard.locator('tr', { hasText: 'operator' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
+
+test('plugin installation follows the settings layout and resets model access on source change', async ({ page }) => {
+  await seedAuth(page)
+  const errors = trackPageErrors(page)
+  const responses: Record<string, unknown> = {
+    '/user/info': { username: 'admin' },
+    '/device/list': [{ id: '1', name: '摄像机' }],
+    '/system/settings': { player: 'auto' },
+    '/system/cleanup': { enabled: false },
+    '/plugins/bundled': ['signal-level.wasm'],
+  }
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    const path = new URL(route.request().url()).pathname.slice(4)
+    return route.fulfill({ json: okJson(responses[path] ?? []) })
+  })
+  await page.goto('/nvr/settings')
+  await page.getByRole('button', { name: '插件管理' }).click()
+  await page.getByRole('button', { name: '安装插件' }).click()
+  const form = page.locator('.plugins form')
+  const source = form.getByRole('combobox', { name: '插件来源' })
+  await expect(source).toBeVisible()
+  for (const select of await form.locator('.p-select').all()) {
+    const label = select.getByRole('combobox')
+    await expect(label).toBeVisible()
+    expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    const arrow = await select.locator('.p-select-dropdown').boundingBox()
+    const text = await label.boundingBox()
+    expect(arrow!.x).toBeGreaterThanOrEqual(text!.x + text!.width - 1)
+  }
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await expect(form).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  }
+  const chooser = page.waitForEvent('filechooser')
+  await form.getByRole('button', { name: '选择文件' }).click()
+  const filename = 'test-component-'.repeat(6) + '.wasm'
+  await (await chooser).setFiles({ name: filename, mimeType: 'application/wasm', buffer: Buffer.from('test') })
+  await expect(form.getByText(filename)).toBeVisible()
+  const access = form.getByRole('switch', { name: 'RKNN 图像分类' })
+  await access.check()
+  await source.click()
+  await page.getByRole('option', { name: /随包/ }).click()
+  await expect(access).not.toBeChecked()
+  await expect(form.getByLabel('插件名称')).toHaveValue('画面亮度与音频电平')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByLabel('切换侧边栏').click()
+  await expect.poll(() => form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await form.getByRole('combobox', { name: '输入数据' }).click()
+  await page.getByRole('option', { name: '音频' }).click()
+  await expect(access).toHaveCount(0)
+  await form.getByRole('button', { name: '试跑并安装' }).click()
+  await expect(page.getByText('试跑通过，插件已安装。')).toBeVisible()
+  expect(errors).toEqual([])
+})
