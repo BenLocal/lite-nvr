@@ -285,14 +285,33 @@ async fn run_next(stop: &CancellationToken) -> Result<bool> {
             let ids =
                 record_segment::overlapping_ids(&task.device_id, range.start, range.end, &conn)
                     .await?;
-            let mut records = record_segment::list_by_ids(&ids, &conn).await?;
+            let candidates = record_segment::list_by_ids(&ids, &conn).await?;
+            let mut records = Vec::with_capacity(candidates.len());
+            for record in candidates {
+                if fs::metadata(&record.file_path)
+                    .await
+                    .is_ok_and(|m| m.is_file() && m.len() > 0)
+                {
+                    records.push(record);
+                } else {
+                    log::warn!(
+                        "merge {}: skipping missing or empty segment {} ({})",
+                        task.id,
+                        record.id,
+                        record.file_path
+                    );
+                }
+            }
             let tail_ready = records
                 .iter()
                 .any(|r| r.start_time as f64 + f64::from(r.duration) >= range.end as f64);
             if !tail_ready && current - range.end < ARCHIVE_GRACE {
-                task.status = Status::Waiting;
-                db::save(&conn, &task).await?;
-                return Ok(true);
+                let transitioned = task.status != Status::Waiting;
+                if transitioned {
+                    task.status = Status::Waiting;
+                    db::save(&conn, &task).await?;
+                }
+                return Ok(transitioned);
             }
             if records.is_empty() {
                 task.status = Status::Failed;

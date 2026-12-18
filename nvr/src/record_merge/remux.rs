@@ -6,7 +6,7 @@ use tokio::{
     process::Command,
 };
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Track {
     kind: String,
     codec: String,
@@ -16,6 +16,36 @@ struct Track {
     channels: Option<u32>,
 }
 
+fn to_track(stream: &metadata::StreamInfo) -> Track {
+    Track {
+        kind: stream.codec_type.clone(),
+        codec: stream.codec_name.clone(),
+        width: stream.width,
+        height: stream.height,
+        rate: stream.sample_rate,
+        channels: stream.channels,
+    }
+}
+
+// Match FFmpeg's `-map 0:v:0 -map 0:a:0?` selection in canonical [video, audio?]
+// order so PMT stream reordering or extra audio tracks do not trigger false mismatches.
+fn select_tracks(streams: &[metadata::StreamInfo]) -> Result<Vec<Track>> {
+    let video = streams
+        .iter()
+        .find(|s| s.codec_type == "video")
+        .map(to_track)
+        .context("缺少视频轨道")?;
+    let mut tracks = vec![video];
+    if let Some(audio) = streams
+        .iter()
+        .find(|s| s.codec_type == "audio")
+        .map(to_track)
+    {
+        tracks.push(audio);
+    }
+    Ok(tracks)
+}
+
 async fn probe(path: &Path) -> Result<(Vec<Track>, f64)> {
     let path = path.to_str().context("录像路径编码无效")?.to_owned();
     let info = tokio::task::spawn_blocking(move || metadata::probe(&path))
@@ -23,20 +53,7 @@ async fn probe(path: &Path) -> Result<(Vec<Track>, f64)> {
         .context("无法读取录像信息")?;
     let duration = info.format.duration_sec.context("无法识别录像时长")?;
     ensure!(duration.is_finite() && duration > 0., "录像时长异常");
-    let tracks: Vec<_> = info
-        .streams
-        .into_iter()
-        .filter(|s| matches!(s.codec_type.as_str(), "video" | "audio"))
-        .map(|s| Track {
-            kind: s.codec_type,
-            codec: s.codec_name,
-            width: s.width,
-            height: s.height,
-            rate: s.sample_rate,
-            channels: s.channels,
-        })
-        .collect();
-    ensure!(tracks.iter().any(|t| t.kind == "video"), "缺少视频轨道");
+    let tracks = select_tracks(&info.streams)?;
     Ok((tracks, duration))
 }
 
@@ -175,3 +192,7 @@ pub(super) async fn run(
     fs::rename(output, dir.join("recording.mp4")).await?;
     Ok((size, actual))
 }
+
+#[cfg(test)]
+#[path = "remux_test.rs"]
+mod remux_test;

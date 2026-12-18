@@ -509,6 +509,29 @@ class RecordingMergeTest(unittest.TestCase):
                 self.assertFalse((self.work / "exports" / completed["id"]).exists())
                 self.assertEqual(len(list(self.work.glob("*.ts"))), 3)
 
+    def test_timed_merge_skips_missing_segment_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            with self.server():
+                pass
+            self.seed()
+            now = int(time.time())
+            with closing(sqlite3.connect(self.db_path)) as db:
+                db.execute("""INSERT INTO record_segments
+                    (id,stream,start_time,duration,file_size,file_path,create_time,update_time)
+                    VALUES ('ghost','test',?,4,1024,?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'),
+                           ('ghost-ready','test',1700000600,4,1024,?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')""",
+                           (now - 6, str(self.work / "missing-wait.ts"), str(self.work / "missing-ready.ts")))
+                db.commit()
+            with self.server():
+                ready = self.api(TASKS, dict(device_id="test", file_name="缺片跳过", start_time=1700000600, end_time=1700000602))
+                completed = self.wait_status(TASKS + "/" + ready["id"], "completed")
+                self.assertEqual(completed["segment_ids"], ["1"])
+                waiting = self.api(TASKS, dict(device_id="test", file_name="缺片等待", start_time=now - 10, end_time=now - 3))
+                self.wait_status(TASKS + "/" + waiting["id"], "waiting")
+                time.sleep(0.2)
+                self.assertEqual(self.api(TASKS + "/" + waiting["id"])["status"], "waiting")
+
 
 if __name__ == "__main__":
     unittest.main()
