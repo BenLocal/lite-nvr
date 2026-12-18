@@ -221,6 +221,13 @@ async function loadPlayback() {
   }
 }
 
+async function refreshPlayback() {
+  if (!playbackVisible.value) {
+    todayDeviceSegmentsMap.value = {}
+  }
+  await loadPlayback()
+}
+
 let segmentRequest = 0
 async function ensureDeviceSegments(deviceId: string) {
   const request = ++segmentRequest
@@ -247,9 +254,9 @@ async function ensureDeviceSegments(deviceId: string) {
   }
 }
 
-async function ensureTodayDeviceSegments(deviceId: string) {
+async function ensureTodayDeviceSegments(deviceId: string, force = false) {
   if (!playbackVisible.value) refreshPlaybackDay()
-  if (!deviceId || todayDeviceSegmentsMap.value[deviceId]) {
+  if (!deviceId || (!force && todayDeviceSegmentsMap.value[deviceId])) {
     return
   }
   try {
@@ -691,7 +698,7 @@ async function openPlaylistPlayback(targetSecond?: number) {
   if (!activeDevice.value) {
     return
   }
-  await ensureTodayDeviceSegments(activeDevice.value.device_id)
+  await ensureTodayDeviceSegments(activeDevice.value.device_id, !playbackVisible.value)
   const firstSegment = todaySegments.value[0]
   const baseTarget =
     targetSecond ?? timelineSecond.value ?? (firstSegment ? segmentStartInDay(firstSegment) : 0)
@@ -925,7 +932,7 @@ function formatDaySecond(second: number) {
         </div>
         <div class="page-actions">
           <Button icon="pi pi-list" label="合并任务" severity="secondary" outlined @click="mergeView = 'list'" />
-          <Button icon="pi pi-refresh" severity="secondary" outlined aria-label="刷新" :loading="loading" @click="loadPlayback" />
+          <Button icon="pi pi-refresh" severity="secondary" outlined aria-label="刷新" :loading="loading" @click="refreshPlayback" />
         </div>
       </div>
 

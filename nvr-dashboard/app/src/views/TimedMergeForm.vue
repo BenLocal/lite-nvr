@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { timeZone, parseWallTime } from '../utils/timezone'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
@@ -18,6 +18,11 @@ const loadFailed = ref(false)
 const submitting = ref(false)
 const failures = ref<string[]>([])
 const created = ref(0)
+const appendDeviceSuffix = ref(false)
+
+watch(name, () => {
+  appendDeviceSuffix.value = false
+})
 
 const allSelected = computed(() => devices.value.length > 0 && selected.value.length === devices.value.length)
 const startTime = computed(() => parseWallTime(start.value))
@@ -58,13 +63,17 @@ async function submit() {
   failures.value = []
   created.value = 0
   const ids = new Set(selected.value)
+  if (ids.size > 1) {
+    appendDeviceSuffix.value = true
+  }
+  const useSuffix = appendDeviceSuffix.value
   const remaining: string[] = []
   const title = name.value.trim()
   try {
     for (const device of devices.value) {
       if (!ids.has(device.device_id)) continue
       const suffix = (device.device_name || device.device_id).replace(/[\\/]/g, '-')
-      const filename = ids.size === 1 ? title : `${title.replace(/\.mp4$/i, '')}_${suffix}.mp4`
+      const filename = useSuffix ? `${title.replace(/\.mp4$/i, '')}_${suffix}.mp4` : title
       try {
         await createTimedMergeTask(device.device_id, filename, startTime.value, endTime.value)
         created.value++
@@ -73,8 +82,10 @@ async function submit() {
         failures.value.push(`${device.device_name} · ${error instanceof Error ? error.message : '创建失败'}`)
       }
     }
-    if (!remaining.length) emit('back')
-    else selected.value = remaining
+    if (!remaining.length) {
+      appendDeviceSuffix.value = false
+      emit('back')
+    } else selected.value = remaining
   } finally {
     submitting.value = false
   }

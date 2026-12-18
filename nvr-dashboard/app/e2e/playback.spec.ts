@@ -191,7 +191,13 @@ test.describe('timed merge', () => {
     await expect(page.getByText('摄像头 100 · 设备不存在')).toBeVisible({ timeout: 15000 })
     expect(submitted).toEqual(cameras.map(camera => camera.device_id))
     await expect(page.getByText('设备（已选 1 台）')).toBeVisible()
+    const retry = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(tasks))
     await button('创建任务').click()
+    expect((await retry).postDataJSON()).toEqual({
+      device_id: 'cam-100', file_name: '夜间录像_摄像头 100.mp4',
+      start_time: Date.parse('2026-12-14T23:59:59+08:00') / 1000,
+      end_time: Date.parse('2026-12-15T00:00:05+08:00') / 1000,
+    })
     await expect(page.getByRole('heading', { name: '合并任务', exact: true })).toBeVisible()
     expect(submitted.slice(101)).toEqual(['cam-100'])
     expect(errors).toEqual([])
