@@ -27,6 +27,9 @@ pub(super) fn clean_merges(
     report: &mut Report,
     stop: &CancellationToken,
 ) -> Result<()> {
+    if policy.orphan_merge_hours == 0 {
+        return Ok(());
+    }
     let fd = child(root, "record-merges".as_ref())?;
     let _gate = GATE.blocking_lock();
     let statuses = tokio::runtime::Handle::current().block_on(tasks::statuses(conn))?;

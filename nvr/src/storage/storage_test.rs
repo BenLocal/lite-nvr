@@ -145,3 +145,54 @@ async fn first_hourly_pass_rechecks_recent_hls_once() {
     assert!(live.exists());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn orphan_merge_zero_disables_empty_directory_removal() {
+    use std::time::SystemTime;
+
+    let root = std::env::temp_dir().join(format!("storage-{}", uuid::Uuid::new_v4()));
+    let orphan_id = uuid::Uuid::new_v4().to_string();
+    let orphan_dir = root.join("record-merges").join(&orphan_id);
+    for subdir in ["records", "www"] {
+        std::fs::create_dir_all(root.join(subdir)).unwrap();
+    }
+    std::fs::create_dir_all(&orphan_dir).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(2 * 3600);
+    std::fs::File::open(&orphan_dir)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    let fd = open_root(&root).unwrap();
+    let db = turso::Builder::new_local(":memory:").build().await.unwrap();
+    let conn = db.connect().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../nvr-db/migrations/20261214_record_merge_tasks.sql"
+    ))
+    .await
+    .unwrap();
+
+    let stop = CancellationToken::new();
+    let (r0, r1) = tokio::task::spawn_blocking(move || {
+        let mut policy = crate::cleanup::CleanupConfig {
+            orphan_merge_hours: 0,
+            remove_empty_dirs: true,
+            ..Default::default()
+        };
+        let mut r0 = Report::default();
+        maintenance::clean_merges(&fd, &conn, &policy, &mut r0, &stop).unwrap();
+        assert!(orphan_dir.exists());
+
+        policy.orphan_merge_hours = 1;
+        let mut r1 = Report::default();
+        maintenance::clean_merges(&fd, &conn, &policy, &mut r1, &stop).unwrap();
+        assert!(!orphan_dir.exists());
+        (r0, r1)
+    })
+    .await
+    .unwrap();
+    assert_eq!(r0.directories, 0);
+    assert_eq!(r1.directories, 1);
+
+    std::fs::remove_dir_all(root).unwrap();
+}
