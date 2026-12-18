@@ -15,7 +15,7 @@ set -eu
 
 root=$(cd "$(dirname "$0")" && pwd)
 bin="$root/bin/nvr"
-ports="18080 8553 ${NVR_ZLM_RTSP_PORT:-8554} 8555"
+ports="18080 8553 ${NVR_ZLM_RTSP_PORT:-8554} ${NVR_ZLM_RTMP_PORT:-8555}"
 
 cd "$root"
 # Platform defaults shipped as nvr.env (KEY=VALUE lines, values taken literally).
